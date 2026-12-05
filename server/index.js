@@ -7,9 +7,9 @@ import QRCode from 'qrcode';
 import { WebSocketServer } from 'ws';
 
 import { HOST_TOKEN_FILE, INBOX_DIR, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
-import { createDevice, disableDevice, getDevice, listDevices, revokeDevice, verifyToken } from './devices.js';
+import { createDevice, getDevice, listDevices, revokeDevice, verifyToken } from './devices.js';
 import { currentSession, refreshSession, validatePairing } from './pairing.js';
-import { listHistory } from './history.js';
+import { clearHistory, listHistory } from './history.js';
 import { clearClipboard, getClipboard, setClipboard } from './clipboard.js';
 import {
   cancelUpload,
@@ -301,13 +301,13 @@ app.post('/api/pair', (req, res) => {
   if (!pairAllowed(ip)) {
     return res.status(429).json({ error: 'Trop de tentatives. Réessayez dans quelques minutes.' });
   }
-  const { pin, pairToken, name, clientId } = req.body || {};
+  const { pin, pairToken, name } = req.body || {};
   if (!validatePairing({ pin, token: pairToken })) {
     recordPairFailure(ip);
     return res.status(401).json({ error: 'Code ou QR invalide ou expiré' });
   }
   pairFailures.delete(ip);
-  const { device, token } = createDevice(name, clientId);
+  const { device, token } = createDevice(name);
   broadcast('devices', { devices: listDevices() });
   return res.json({ ...device, token });
 });
@@ -318,7 +318,8 @@ app.post('/api/logout', auth, (req, res) => {
   if (req.device.host) {
     return res.status(400).json({ error: 'Action réservée à un téléphone' });
   }
-  disableDevice(req.device.id);
+  revokeDevice(req.device.id);
+  clearHistory(req.device.id);
   clearClipboard(req.device.id);
   closeDeviceSockets(req.device.id);
   broadcast('devices', { devices: listDevices() });
@@ -333,6 +334,7 @@ app.get('/api/devices', auth, (req, res) => {
 
 app.delete('/api/devices/:id', hostOnly, (req, res) => {
   const ok = revokeDevice(req.params.id);
+  clearHistory(req.params.id);
   clearClipboard(req.params.id);
   closeDeviceSockets(req.params.id);
   broadcast('devices', { devices: listDevices() });
