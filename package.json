@@ -1,0 +1,23 @@
+{
+  "name": "phonebridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Relie ton ordinateur et ton téléphone via une page web locale : fichiers, presse-papiers, appairage.",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "tray": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/PhoneBridge.ps1",
+    "autostart:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-autostart.ps1",
+    "autostart:uninstall": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/uninstall-autostart.ps1"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.0"
+  }
+}

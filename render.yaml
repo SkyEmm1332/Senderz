@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: senderz
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PHONEBRIDGE_HOST_KEY
+        generateValue: true
+      - key: PHONEBRIDGE_DATA
+        value: /data
+      - key: PHONEBRIDGE_INBOX
+        value: /data/inbox
+      - key: NODE_ENV
+        value: production
+    disk:
+      name: senderz-data
+      mountPath: /data
+      sizeGB: 1

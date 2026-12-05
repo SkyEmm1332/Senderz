@@ -1,0 +1,1264 @@
+const TOKEN_KEY = 'phonebridge.token';
+const HOST_TOKEN_KEY = 'phonebridge.hostToken';
+const RESUME_KEY = 'phonebridge.resume';
+const SESSION_KEY = 'phonebridge.session';
+const PUBLIC_BASE_KEY = 'phonebridge.publicBase';
+const HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => [...document.querySelectorAll(selector)];
+
+let token = localStorage.getItem(TOKEN_KEY) || '';
+let hostToken = localStorage.getItem(HOST_TOKEN_KEY) || '';
+let me = null;
+let isHost = HOSTNAMES.has(location.hostname) || Boolean(hostToken);
+let socket = null;
+let reconnectTimer = null;
+let hasShownPairingHint = false;
+let selectedSessionId = localStorage.getItem(SESSION_KEY) || '';
+let activeBatch = null;
+let currentDirection = isHost ? 'toPhone' : 'toPC';
+
+class UploadCanceled extends Error {}
+
+function authHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (token) headers['x-device-token'] = token;
+  if (hostToken) headers['x-host-token'] = hostToken;
+  if (isHost && selectedSessionId) headers['x-session-id'] = selectedSessionId;
+  return headers;
+}
+
+function authQuery() {
+  const params = new URLSearchParams();
+  if (hostToken) params.set('host', hostToken);
+  else if (token) params.set('token', token);
+  return params.toString();
+}
+
+async function api(path, options = {}) {
+  const headers = authHeaders(options.headers || {});
+  if (typeof options.body === 'string' && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const response = await fetch(path, { ...options, headers });
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    // no JSON body
+  }
+  if (!response.ok) {
+    const error = new Error((data && data.error) || `Erreur ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function setToken(value) {
+  token = value || '';
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+function clearToken() {
+  setToken('');
+}
+
+function handleAuthError(error) {
+  if (!error || error.status !== 401) return false;
+  if (hostToken) {
+    hostToken = '';
+    localStorage.removeItem(HOST_TOKEN_KEY);
+    isHost = HOSTNAMES.has(location.hostname);
+    clearToken();
+    showPairing('Lien hôte invalide ou expiré. Ouvrez le lien hôte fourni par l’ordinateur principal.');
+    return true;
+  }
+  if (!isHost) {
+    clearToken();
+    showPairing('Session expirée. Réappairez l’appareil.');
+    return true;
+  }
+  return false;
+}
+
+function guessName() {
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return 'Téléphone Android';
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone';
+  if (/Windows|Macintosh|Linux|CrOS/i.test(ua)) return 'Ordinateur';
+  return 'Appareil';
+}
+
+function fmtSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  const rounded = index === 0 ? Math.round(value) : value.toFixed(1);
+  return `${String(rounded).replace('.', ',')} ${units[index]}`;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+let toastTimer = null;
+function toast(message, kind = '') {
+  const el = $('#toast');
+  el.textContent = message;
+  el.className = `toast ${kind}`.trim();
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+}
+
+function setOnline(online) {
+  $('#statusDot').classList.toggle('online', online);
+  $('#statusText').textContent = online ? 'Connecté' : 'Hors ligne';
+}
+
+function activateTab(name) {
+  for (const tab of $$('.tab')) tab.classList.toggle('active', tab.dataset.tab === name);
+  for (const panel of $$('.tabpanel')) panel.classList.remove('active');
+  const panel = $(`#tab-${name}`);
+  if (panel) panel.classList.add('active');
+}
+
+function setupTabs() {
+  for (const tab of $$('.tab')) {
+    tab.addEventListener('click', () => activateTab(tab.dataset.tab));
+  }
+}
+
+async function init() {
+  setupTabs();
+  bindPairForm();
+  bindTransfers();
+  bindClipboard();
+  bindDevices();
+
+  const params = new URLSearchParams(location.search);
+  const hostParam = params.get('host');
+  if (hostParam) {
+    isHost = true;
+    currentDirection = 'toPhone';
+    if (!HOSTNAMES.has(location.hostname)) {
+      hostToken = hostParam;
+      localStorage.setItem(HOST_TOKEN_KEY, hostToken);
+    }
+    params.delete('host');
+    const query = params.toString();
+    history.replaceState({}, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
+  }
+
+  if (isHost) {
+    try {
+      me = await api('/api/me');
+    } catch (error) {
+      if (!handleAuthError(error)) showPairing(error.message);
+      return;
+    }
+    await enterApp();
+    return;
+  }
+
+  const pairParam = params.get('pair');
+
+  if (token) {
+    try {
+      me = await api('/api/me');
+      currentDirection = 'toPC';
+      await enterApp();
+      return;
+    } catch {
+      clearToken();
+    }
+  }
+
+  if (pairParam) {
+    await pairWithToken(pairParam);
+    return;
+  }
+
+  showPairing();
+}
+
+async function pairWithToken(pairToken) {
+  try {
+    const device = await api('/api/pair', {
+      method: 'POST',
+      body: JSON.stringify({ pairToken, name: guessName() }),
+    });
+    setToken(device.token);
+    me = device;
+    const url = new URL(location.href);
+    url.searchParams.delete('pair');
+    history.replaceState({}, '', `${url.pathname}${url.search}`);
+    await enterApp();
+  } catch (error) {
+    showPairing(error.message);
+  }
+}
+
+function showPairing(message) {
+  $('#mainView').classList.add('hidden');
+  $('#pairingView').classList.remove('hidden');
+  const error = $('#pairError');
+  if (message) {
+    error.textContent = message;
+    error.classList.remove('hidden');
+  } else {
+    error.classList.add('hidden');
+  }
+  const pin = $('#pinInput');
+  if (pin) pin.focus();
+}
+
+async function enterApp() {
+  currentDirection = isHost ? 'toPhone' : 'toPC';
+  $('#pairingView').classList.add('hidden');
+  $('#mainView').classList.remove('hidden');
+  $('#deviceLabel').textContent = me && me.host ? 'Ordinateur hôte' : (me && me.name) || '';
+  $('#hostPairCard').classList.toggle('hidden', !isHost);
+  $('#sessionWrap').classList.toggle('hidden', !isHost);
+  $('#disconnectBtn').classList.toggle('hidden', isHost);
+  $('#inboxCard').classList.toggle('hidden', !isHost);
+  $('#inboxHint').textContent = isHost
+    ? 'Fichiers envoyés par le téléphone sélectionné, téléchargeables ici.'
+    : '';
+  $('#sendTitle').textContent = isHost ? 'Envoyer vers le téléphone' : 'Envoyer vers l’ordinateur';
+  $('#sendHint').textContent = isHost
+    ? 'Les fichiers apparaîtront dans « Fichiers disponibles » du téléphone sélectionné.'
+    : 'Les fichiers sont enregistrés dans Téléchargements\\PhoneDrop, dans le sous-dossier de cet appareil.';
+  $('#outboxHint').textContent = isHost
+    ? 'Fichiers mis à disposition du téléphone sélectionné.'
+    : 'Fichiers envoyés depuis l’ordinateur.';
+
+  connectSocket();
+  await loadDevices();
+  await Promise.all([loadHistory(), loadOutbox(), loadInbox(), loadClipboard()]);
+  if (isHost) {
+    await loadHostInfo();
+    await loadPairingInfo();
+  }
+}
+
+function bindPairForm() {
+  $('#pairForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const pin = $('#pinInput').value.trim();
+    const name = $('#nameInput').value.trim() || guessName();
+    const error = $('#pairError');
+    if (!/^\d{6}$/.test(pin)) {
+      error.textContent = 'Le code doit contenir 6 chiffres.';
+      error.classList.remove('hidden');
+      return;
+    }
+    try {
+      const device = await api('/api/pair', {
+        method: 'POST',
+        body: JSON.stringify({ pin, name }),
+      });
+      setToken(device.token);
+      me = device;
+      await enterApp();
+    } catch (err) {
+      error.textContent = err.message;
+      error.classList.remove('hidden');
+    }
+  });
+}
+
+function connectSocket() {
+  if (socket) {
+    try {
+      socket.close();
+    } catch {
+      // ignore
+    }
+  }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const params = new URLSearchParams();
+  if (hostToken) params.set('host', hostToken);
+  else if (token) params.set('token', token);
+  const query = params.toString() ? `?${params.toString()}` : '';
+  socket = new WebSocket(`${proto}://${location.host}/ws${query}`);
+
+  socket.addEventListener('open', () => setOnline(true));
+  socket.addEventListener('error', () => setOnline(false));
+  socket.addEventListener('close', (event) => {
+    setOnline(false);
+    if (event.code === 4001) {
+      if (hostToken) {
+        hostToken = '';
+        localStorage.removeItem(HOST_TOKEN_KEY);
+        isHost = HOSTNAMES.has(location.hostname);
+        clearToken();
+        showPairing('Lien hôte invalide ou expiré. Ouvrez le lien hôte fourni par l’ordinateur principal.');
+        return;
+      }
+      if (!isHost) {
+        clearToken();
+        showPairing('Session expirée. Réappairez l’appareil.');
+      }
+      return;
+    }
+    if (!isHost && !token) return;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connectSocket, 2500);
+  });
+  socket.addEventListener('message', (event) => {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (message.event === 'clipboard') {
+      const sessionId = message.data && message.data.sessionId;
+      const mine = isHost ? selectedSessionId : me && me.id;
+      if (!sessionId || sessionId === mine) renderClipboard(message.data);
+    } else if (message.event === 'history') {
+      loadHistory();
+    } else if (message.event === 'outbox') {
+      loadOutbox();
+    } else if (message.event === 'inbox') {
+      loadInbox();
+    } else if (message.event === 'devices') {
+      loadDevices();
+    }
+  });
+}
+
+async function loadDevices() {
+  try {
+    const devices = await api('/api/devices');
+    renderDevices(devices);
+    const changed = renderSessionSelector(devices);
+    if (changed) await refreshScoped();
+    if (isHost && devices.length === 0 && !hasShownPairingHint) {
+      hasShownPairingHint = true;
+      activateTab('devices');
+    }
+  } catch (error) {
+    handleAuthError(error);
+  }
+}
+
+function renderSessionSelector(devices) {
+  if (!isHost) return false;
+  const select = $('#sessionSelect');
+  const before = selectedSessionId;
+  select.innerHTML = '';
+
+  if (!devices.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'Aucun téléphone appairé';
+    select.append(option);
+    select.disabled = true;
+    selectedSessionId = '';
+    localStorage.removeItem(SESSION_KEY);
+    return before !== '';
+  }
+
+  select.disabled = false;
+  for (const device of devices) {
+    const option = document.createElement('option');
+    option.value = device.id;
+    option.textContent = device.name;
+    select.append(option);
+  }
+  if (!devices.some((device) => device.id === selectedSessionId)) {
+    selectedSessionId = devices[0].id;
+  }
+  select.value = selectedSessionId;
+  localStorage.setItem(SESSION_KEY, selectedSessionId);
+  return before !== selectedSessionId;
+}
+
+async function refreshScoped() {
+  await Promise.all([loadHistory(), loadOutbox(), loadInbox(), loadClipboard()]);
+}
+
+async function loadHistory() {
+  try {
+    renderHistory(await api('/api/history'));
+  } catch (error) {
+    handleAuthError(error);
+  }
+}
+
+async function loadOutbox() {
+  try {
+    renderOutbox(await api('/api/outbox'));
+  } catch (error) {
+    handleAuthError(error);
+  }
+}
+
+async function loadInbox() {
+  if (!isHost) return;
+  try {
+    renderInbox(await api('/api/inbox'));
+  } catch (error) {
+    handleAuthError(error);
+  }
+}
+
+async function loadClipboard() {
+  try {
+    renderClipboard(await api('/api/clipboard'));
+  } catch (error) {
+    handleAuthError(error);
+  }
+}
+
+async function loadHostInfo() {
+  try {
+    const info = await api('/api/info');
+    $('#inboxInfo').textContent = `Les fichiers reçus sont enregistrés dans : ${info.inboxDir}`;
+  } catch {
+    // ignore
+  }
+}
+
+async function loadPairingInfo() {
+  const saved = localStorage.getItem(PUBLIC_BASE_KEY) || '';
+  try {
+    const query = saved ? `?base=${encodeURIComponent(saved)}` : '';
+    renderPairing(await api(`/api/pairing-info${query}`));
+  } catch {
+    try {
+      if (saved) localStorage.removeItem(PUBLIC_BASE_KEY);
+      renderPairing(await api('/api/pairing-info'));
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function renderPairing(info) {
+  $('#pairPin').textContent = info.pin || '------';
+  if (info.qr) $('#qrImage').src = info.qr;
+  const joinUrl = info.joinUrl || '';
+  $('#pairJoinUrl').value = joinUrl;
+
+  const list = info.urls && info.urls.length ? info.urls : [info.primary];
+  const select = $('#pairBase');
+  select.innerHTML = '';
+  for (const url of list) {
+    const option = document.createElement('option');
+    option.value = url;
+    option.textContent = url;
+    select.append(option);
+  }
+  select.value = info.primary;
+  select.onchange = async () => {
+    try {
+      renderPairing(await api(`/api/pairing-info?base=${encodeURIComponent(select.value)}`));
+    } catch (error) {
+      toast(error.message, 'bad');
+    }
+  };
+
+  const saved = localStorage.getItem(PUBLIC_BASE_KEY) || '';
+  $('#pairBaseCustom').value = saved;
+
+  $('#copyJoinUrl').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(joinUrl);
+      toast('Lien d’appairage copié.', 'good');
+    } catch {
+      $('#pairJoinUrl').select();
+      document.execCommand('copy');
+      toast('Lien copié.', 'good');
+    }
+  };
+
+  const hostLinkWrap = $('#hostLinkWrap');
+  if (hostLinkWrap) {
+    const showHostLink = isHost;
+    hostLinkWrap.classList.toggle('hidden', !showHostLink);
+    if (showHostLink) {
+      $('#hostJoinUrl').value = info.hostJoinUrl || '';
+      $('#copyHostUrl').onclick = async () => {
+        const value = $('#hostJoinUrl').value;
+        try {
+          await navigator.clipboard.writeText(value);
+          toast('Lien hôte copié.', 'good');
+        } catch {
+          $('#hostJoinUrl').select();
+          document.execCommand('copy');
+          toast('Lien hôte copié.', 'good');
+        }
+      };
+    }
+  }
+
+  $('#pairBaseApply').onclick = async () => {
+    const value = $('#pairBaseCustom').value.trim();
+    try {
+      if (!value) {
+        localStorage.removeItem(PUBLIC_BASE_KEY);
+        renderPairing(await api('/api/pairing-info'));
+        toast('Adresse publique retirée.');
+        return;
+      }
+      const data = await api(`/api/pairing-info?base=${encodeURIComponent(value)}`);
+      localStorage.setItem(PUBLIC_BASE_KEY, data.primary);
+      renderPairing(data);
+      toast('Adresse publique appliquée.');
+    } catch (error) {
+      toast(error.message, 'bad');
+    }
+  };
+
+  const urls = $('#pairUrls');
+  urls.innerHTML = '';
+  for (const url of list) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.textContent = url;
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    urls.append(link);
+  }
+  if (info.expiresAt) {
+    $('#pairExpiry').textContent = `Code valable jusqu’à ${new Date(info.expiresAt).toLocaleTimeString('fr-FR')}.`;
+  }
+}
+
+function renderOutbox(items) {
+  const list = $('#outboxList');
+  list.innerHTML = '';
+  for (const item of items) {
+    const li = document.createElement('li');
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const name = document.createElement('div');
+    name.className = 'item-name';
+    name.textContent = item.name;
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = `${fmtSize(item.size)} • ${fmtDate(item.createdAt)}`;
+    main.append(name, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+
+    const download = document.createElement('a');
+    download.className = 'ghost small';
+    download.textContent = 'Télécharger';
+    const query = authQuery();
+    download.href = `/api/outbox/${encodeURIComponent(item.id)}/download${query ? `?${query}` : ''}`;
+    actions.append(download);
+
+    if (isHost) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger small';
+      remove.textContent = 'Supprimer';
+      remove.addEventListener('click', async () => {
+        try {
+          await api(`/api/outbox/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+          await loadOutbox();
+          toast('Fichier supprimé.');
+        } catch (error) {
+          toast(error.message, 'bad');
+        }
+      });
+      actions.append(remove);
+    }
+
+    li.append(main, actions);
+    list.append(li);
+  }
+}
+
+function renderInbox(items) {
+  const list = $('#inboxList');
+  if (!list) return;
+  list.innerHTML = '';
+  for (const item of items) {
+    const li = document.createElement('li');
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const name = document.createElement('div');
+    name.className = 'item-name';
+    name.textContent = item.name;
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = `${fmtSize(item.size)} • ${fmtDate(item.createdAt)} • ${item.from || 'Téléphone'}`;
+    main.append(name, sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+
+    const download = document.createElement('a');
+    download.className = 'ghost small';
+    download.textContent = 'Télécharger';
+    const query = authQuery();
+    download.href = `/api/inbox/${encodeURIComponent(item.id)}/download${query ? `?${query}` : ''}`;
+    actions.append(download);
+
+    if (isHost) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger small';
+      remove.textContent = 'Supprimer';
+      remove.addEventListener('click', async () => {
+        try {
+          await api(`/api/inbox/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+          await loadInbox();
+          toast('Fichier supprimé.');
+        } catch (error) {
+          toast(error.message, 'bad');
+        }
+      });
+      actions.append(remove);
+    }
+
+    li.append(main, actions);
+    list.append(li);
+  }
+}
+
+function renderHistory(items) {
+  const list = $('#historyList');
+  list.innerHTML = '';
+  for (const item of items) {
+    const li = document.createElement('li');
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const name = document.createElement('div');
+    name.className = 'item-name';
+    name.textContent = item.name;
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    const direction = item.direction === 'toPC' ? 'Téléphone → PC' : 'PC → Téléphone';
+    sub.textContent = `${direction} • ${fmtSize(item.size)} • ${fmtDate(item.time)}`;
+    main.append(name, sub);
+
+    const badge = document.createElement('span');
+    badge.className = 'muted';
+    badge.textContent = item.status === 'ok' ? 'OK' : 'Échec';
+
+    li.append(main, badge);
+    list.append(li);
+  }
+}
+
+function renderDevices(devices) {
+  const list = $('#deviceList');
+  list.innerHTML = '';
+  for (const device of devices) {
+    const li = document.createElement('li');
+
+    const main = document.createElement('div');
+    main.className = 'item-main';
+    const name = document.createElement('div');
+    name.className = 'item-name';
+    name.textContent = device.name;
+    const sub = document.createElement('div');
+    sub.className = 'item-sub';
+    sub.textContent = `Dernière connexion : ${fmtDate(device.lastSeen)}`;
+    main.append(name, sub);
+
+    li.append(main);
+
+    if (isHost) {
+      const actions = document.createElement('div');
+      actions.className = 'item-actions';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'danger small';
+      remove.textContent = 'Révoquer';
+      remove.addEventListener('click', async () => {
+        try {
+          await api(`/api/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' });
+          await loadDevices();
+          toast('Appareil révoqué.');
+        } catch (error) {
+          toast(error.message, 'bad');
+        }
+      });
+      actions.append(remove);
+      li.append(actions);
+    }
+
+    list.append(li);
+  }
+}
+
+function renderClipboard(state) {
+  $('#clipShared').value = (state && state.text) || '';
+  $('#clipMeta').textContent =
+    state && state.updatedAt
+      ? `${state.updatedBy || 'Inconnu'} • ${fmtDate(state.updatedAt)}`
+      : '';
+}
+
+function bindClipboard() {
+  $('#clipSend').addEventListener('click', async () => {
+    const text = $('#clipInput').value;
+    try {
+      const state = await api('/api/clipboard', {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      });
+      renderClipboard(state);
+      $('#clipStatus').textContent = 'Envoyé.';
+      toast('Presse-papiers envoyé.', 'good');
+    } catch (error) {
+      $('#clipStatus').textContent = `Erreur : ${error.message}`;
+    }
+  });
+
+  $('#clipCopy').addEventListener('click', async () => {
+    const text = $('#clipShared').value;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Copié dans le presse-papiers.', 'good');
+    } catch {
+      const field = $('#clipShared');
+      field.focus();
+      field.select();
+      try {
+        document.execCommand('copy');
+        toast('Copié.', 'good');
+      } catch {
+        toast('Sélectionné : utilisez Copier (Ctrl+C).', 'bad');
+      }
+    }
+  });
+
+  $('#clipClear').addEventListener('click', () => {
+    $('#clipInput').value = '';
+    $('#clipInput').focus();
+  });
+}
+
+function bindDevices() {
+  const refreshPair = $('#refreshPair');
+  if (refreshPair) {
+    refreshPair.addEventListener('click', async () => {
+      try {
+        const typed = $('#pairBaseCustom') ? $('#pairBaseCustom').value.trim() : '';
+        const base = typed || $('#pairBase').value;
+        renderPairing(
+          await api('/api/pairing/refresh', {
+            method: 'POST',
+            body: JSON.stringify({ base }),
+          }),
+        );
+        toast('Nouveau code généré.');
+      } catch (error) {
+        toast(error.message, 'bad');
+      }
+    });
+  }
+  const refreshHistory = $('#refreshHistory');
+  if (refreshHistory) refreshHistory.addEventListener('click', loadHistory);
+  const refreshOutbox = $('#refreshOutbox');
+  if (refreshOutbox) refreshOutbox.addEventListener('click', loadOutbox);
+  const refreshInbox = $('#refreshInbox');
+  if (refreshInbox) refreshInbox.addEventListener('click', loadInbox);
+
+  const sessionSelect = $('#sessionSelect');
+  if (sessionSelect) {
+    sessionSelect.addEventListener('change', async () => {
+      if (activeBatch && (activeBatch.status === 'running' || activeBatch.status === 'paused')) {
+        sessionSelect.value = selectedSessionId;
+        toast('Attendez la fin de l’envoi pour changer de téléphone.', 'bad');
+        return;
+      }
+      selectedSessionId = sessionSelect.value;
+      localStorage.setItem(SESSION_KEY, selectedSessionId);
+      await refreshScoped();
+    });
+  }
+
+  const disconnectBtn = $('#disconnectBtn');
+  if (disconnectBtn) disconnectBtn.addEventListener('click', disconnectDevice);
+}
+
+async function disconnectDevice() {
+  if (!window.confirm('Se déconnecter ? Cet appareil devra être réappairé.')) return;
+  try {
+    await api('/api/logout', { method: 'POST' });
+  } catch {
+    // still clear locally
+  }
+  clearToken();
+  clearTimeout(reconnectTimer);
+  if (socket) {
+    try {
+      socket.close();
+    } catch {
+      // ignore
+    }
+    socket = null;
+  }
+  me = null;
+  showPairing('Appareil déconnecté. Scannez le QR code de l’ordinateur pour le reconnecter.');
+}
+
+function bindTransfers() {
+  const dropzone = $('#dropzone');
+
+  dropzone.addEventListener('click', (event) => {
+    if (event.target.closest('button')) return;
+    $('#fileInput').click();
+  });
+
+  $('#pickFiles').addEventListener('click', (event) => {
+    event.stopPropagation();
+    $('#fileInput').click();
+  });
+
+  $('#pickFolder').addEventListener('click', (event) => {
+    event.stopPropagation();
+    $('#folderInput').click();
+  });
+
+  $('#fileInput').addEventListener('change', async (event) => {
+    const files = [...event.target.files];
+    event.target.value = '';
+    await uploadBatch(files);
+  });
+
+  $('#folderInput').addEventListener('change', async (event) => {
+    const files = [...event.target.files];
+    event.target.value = '';
+    await uploadBatch(files);
+  });
+
+  for (const type of ['dragenter', 'dragover']) {
+    dropzone.addEventListener(type, (event) => {
+      event.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+  }
+
+  for (const type of ['dragleave', 'dragend']) {
+    dropzone.addEventListener(type, (event) => {
+      event.preventDefault();
+      dropzone.classList.remove('dragover');
+    });
+  }
+
+  dropzone.addEventListener('drop', async (event) => {
+    event.preventDefault();
+    dropzone.classList.remove('dragover');
+    const files = await filesFromDataTransfer(event.dataTransfer);
+    await uploadBatch(files);
+  });
+}
+
+async function filesFromDataTransfer(dataTransfer) {
+  if (!dataTransfer) return [];
+  const items = [...(dataTransfer.items || [])];
+  const entries = items
+    .filter((item) => item.kind === 'file' && item.webkitGetAsEntry)
+    .map((item) => item.webkitGetAsEntry())
+    .filter(Boolean);
+
+  if (!entries.length) return [...dataTransfer.files];
+
+  const files = [];
+  for (const entry of entries) {
+    await walkEntry(entry, '', files);
+  }
+  return files;
+}
+
+function walkEntry(entry, prefix, output) {
+  return new Promise((resolve) => {
+    if (entry.isFile) {
+      entry.file(
+        (file) => {
+          try {
+            Object.defineProperty(file, 'relativePath', {
+              value: prefix + entry.name,
+              configurable: true,
+            });
+          } catch {
+            // fallback to name
+          }
+          output.push(file);
+          resolve();
+        },
+        () => resolve(),
+      );
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      const readBatch = () => {
+        reader.readEntries(
+          async (batch) => {
+            if (!batch.length) {
+              resolve();
+              return;
+            }
+            for (const child of batch) {
+              await walkEntry(child, `${prefix}${entry.name}/`, output);
+            }
+            readBatch();
+          },
+          () => resolve(),
+        );
+      };
+      readBatch();
+    } else {
+      resolve();
+    }
+  });
+}
+
+function readResume() {
+  try {
+    return JSON.parse(localStorage.getItem(RESUME_KEY) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function writeResume(map) {
+  try {
+    localStorage.setItem(RESUME_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function createBatchItem(batch) {
+  const list = $('#progressList');
+  const li = document.createElement('li');
+
+  const head = document.createElement('div');
+  head.className = 'progress-head';
+  const title = document.createElement('span');
+  title.className = 'item-name';
+  title.textContent = `Envoi de ${batch.files.length} fichier(s)`;
+  const percent = document.createElement('span');
+  percent.className = 'item-sub';
+  percent.textContent = '0 %';
+  head.append(title, percent);
+
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+  const fill = document.createElement('span');
+  bar.append(fill);
+
+  const status = document.createElement('div');
+  status.className = 'item-sub';
+  status.textContent = `0 / ${fmtSize(batch.totalBytes)}`;
+
+  const fileLabel = document.createElement('div');
+  fileLabel.className = 'item-sub';
+  fileLabel.textContent = 'Préparation…';
+
+  const actions = document.createElement('div');
+  actions.className = 'progress-actions';
+  const pauseBtn = document.createElement('button');
+  pauseBtn.type = 'button';
+  pauseBtn.className = 'ghost small';
+  pauseBtn.textContent = 'Pause';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'danger small';
+  cancelBtn.textContent = 'Annuler';
+  actions.append(pauseBtn, cancelBtn);
+
+  pauseBtn.addEventListener('click', () => {
+    if (batch.status === 'running') {
+      batch.status = 'paused';
+      pauseBtn.textContent = 'Reprendre';
+      status.textContent = 'En pause…';
+    } else if (batch.status === 'paused') {
+      batch.status = 'running';
+      pauseBtn.textContent = 'Pause';
+      status.textContent = 'Reprise…';
+    }
+  });
+
+  cancelBtn.addEventListener('click', () => {
+    if (batch.status === 'done' || batch.status === 'canceled') return;
+    batch.status = 'canceled';
+    pauseBtn.disabled = true;
+    cancelBtn.disabled = true;
+    status.textContent = 'Annulation…';
+  });
+
+  li.append(head, bar, status, fileLabel, actions);
+  list.prepend(li);
+  return { li, percent, fill, status, fileLabel, pauseBtn, cancelBtn };
+}
+
+function setBatchStatus(batch, text) {
+  batch.item.status.textContent = text;
+}
+
+function setBatchFile(batch, text) {
+  batch.item.fileLabel.textContent = text;
+}
+
+function setBatchProgress(batch, ratio) {
+  const value = Math.round(Math.max(0, Math.min(1, ratio)) * 100);
+  batch.item.fill.style.width = `${value}%`;
+  batch.item.percent.textContent = `${value} %`;
+  const done = Math.min(batch.totalBytes, Math.round(batch.totalBytes * ratio));
+  batch.item.status.textContent = `${fmtSize(done)} / ${fmtSize(batch.totalBytes)}`;
+}
+
+function batchFileProgress(current) {
+  if (!current) return 0;
+  if (!current.total) return 1;
+  return Math.min(1, current.received.size / current.total);
+}
+
+function refreshBatchProgress(batch) {
+  const currentBytes = batch.current
+    ? batch.current.file.size * batchFileProgress(batch.current)
+    : 0;
+  const ratio = batch.totalBytes ? (batch.doneBytes + currentBytes) / batch.totalBytes : 1;
+  setBatchProgress(batch, ratio);
+}
+
+function waitWhilePaused(batch) {
+  return new Promise((resolve) => {
+    const tick = () => {
+      if (batch.status !== 'paused') resolve();
+      else setTimeout(tick, 150);
+    };
+    tick();
+  });
+}
+
+function cleanupResumeFor(uploadId) {
+  const resume = readResume();
+  for (const key of Object.keys(resume)) {
+    if (resume[key] === uploadId) delete resume[key];
+  }
+  writeResume(resume);
+}
+
+async function cancelCurrent(batch) {
+  if (!batch.current) return;
+  const uploadId = batch.current.id;
+  try {
+    await api(`/api/upload/${encodeURIComponent(uploadId)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
+  }
+  cleanupResumeFor(uploadId);
+  batch.current = null;
+}
+
+async function sendChunkWithRetry(id, index, blob, onRetry, batch) {
+  let attempt = 0;
+  for (;;) {
+    if (batch && batch.status === 'canceled') throw new UploadCanceled('Annulé');
+    try {
+      const response = await fetch(
+        `/api/upload/${encodeURIComponent(id)}/${index}`,
+        {
+          method: 'PUT',
+          headers: authHeaders({ 'Content-Type': 'application/octet-stream' }),
+          body: blob,
+        },
+      );
+      if (!response.ok) {
+        let message = `Erreur ${response.status}`;
+        try {
+          const body = await response.json();
+          if (body && body.error) message = body.error;
+        } catch {
+          // ignore
+        }
+        const failure = new Error(message);
+        failure.status = response.status;
+        if (response.status === 401) handleAuthError(failure);
+        throw failure;
+      }
+      return;
+    } catch (error) {
+      if (batch && batch.status === 'canceled') throw new UploadCanceled('Annulé');
+      if (error && error.status === 401) throw error;
+      attempt += 1;
+      if (attempt >= 5) throw error;
+      if (onRetry) onRetry(attempt);
+      await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+    }
+  }
+}
+
+async function uploadFileInBatch(batch, file) {
+  const relativePath = file.relativePath || file.webkitRelativePath || file.name;
+  const fingerprint = `${relativePath}|${file.size}|${file.lastModified}`;
+  const resume = readResume();
+  const knownId = resume[fingerprint];
+
+  let session = null;
+  if (knownId) {
+    try {
+      const status = await api(`/api/upload/${encodeURIComponent(knownId)}`);
+      if (status && status.size === file.size) session = status;
+    } catch {
+      // restart from scratch
+    }
+  }
+
+  if (!session) {
+    session = await api('/api/upload/init', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: file.name,
+        size: file.size,
+        relativePath,
+        direction: batch.direction,
+      }),
+    });
+  }
+
+  resume[fingerprint] = session.id;
+  writeResume(resume);
+
+  batch.current = {
+    id: session.id,
+    file,
+    total: session.totalChunks,
+    received: new Set(Array.isArray(session.received) ? session.received : []),
+  };
+  setBatchFile(batch, file.name);
+  refreshBatchProgress(batch);
+
+  for (let index = 0; index < session.totalChunks; index += 1) {
+    if (batch.status === 'canceled') {
+      await cancelCurrent(batch);
+      throw new UploadCanceled('Annulé');
+    }
+    await waitWhilePaused(batch);
+    if (batch.status === 'canceled') {
+      await cancelCurrent(batch);
+      throw new UploadCanceled('Annulé');
+    }
+    if (batch.current.received.has(index)) {
+      refreshBatchProgress(batch);
+      continue;
+    }
+    const start = index * session.chunkSize;
+    const end = Math.min(start + session.chunkSize, file.size);
+    await sendChunkWithRetry(
+      session.id,
+      index,
+      file.slice(start, end),
+      (attempt) => setBatchStatus(batch, `Nouvelle tentative (${attempt}/4)…`),
+      batch,
+    );
+    batch.current.received.add(index);
+    refreshBatchProgress(batch);
+  }
+
+  if (batch.status === 'canceled') {
+    await cancelCurrent(batch);
+    throw new UploadCanceled('Annulé');
+  }
+
+  await api(`/api/upload/${encodeURIComponent(session.id)}/complete`, { method: 'POST' });
+  delete resume[fingerprint];
+  writeResume(resume);
+  batch.current = null;
+}
+
+async function uploadBatch(files) {
+  if (activeBatch && (activeBatch.status === 'running' || activeBatch.status === 'paused')) {
+    toast('Un envoi est déjà en cours. Terminez-le ou annulez-le.', 'bad');
+    return;
+  }
+  const list = files.filter(Boolean);
+  if (!list.length) return;
+  if (isHost && !selectedSessionId) {
+    toast('Appairez puis sélectionnez un téléphone avant d’envoyer.', 'bad');
+    return;
+  }
+
+  const batch = {
+    status: 'running',
+    files: list,
+    direction: currentDirection,
+    totalBytes: list.reduce((sum, file) => sum + file.size, 0),
+    doneBytes: 0,
+    current: null,
+    item: null,
+  };
+  batch.item = createBatchItem(batch);
+  activeBatch = batch;
+  const sessionSelect = $('#sessionSelect');
+  if (sessionSelect) sessionSelect.disabled = true;
+
+  try {
+    for (const file of list) {
+      if (batch.status === 'canceled') break;
+      await waitWhilePaused(batch);
+      if (batch.status === 'canceled') break;
+      setBatchFile(batch, file.name);
+      await uploadFileInBatch(batch, file);
+      batch.doneBytes += file.size;
+      refreshBatchProgress(batch);
+    }
+
+    if (batch.status === 'canceled') {
+      batch.item.status.textContent = 'Annulé';
+      batch.item.status.style.color = 'var(--danger)';
+      batch.item.fileLabel.textContent = '';
+    } else {
+      batch.status = 'done';
+      setBatchProgress(batch, 1);
+      batch.item.status.textContent = `Terminé • ${fmtSize(batch.totalBytes)}`;
+      batch.item.status.style.color = 'var(--good)';
+      batch.item.fileLabel.textContent = `${list.length} fichier(s) envoyé(s)`;
+      toast(`${list.length} fichier(s) envoyé(s).`, 'good');
+    }
+  } catch (error) {
+    handleAuthError(error);
+    if (batch.status === 'canceled' || error instanceof UploadCanceled) {
+      batch.item.status.textContent = 'Annulé';
+      batch.item.status.style.color = 'var(--danger)';
+    } else {
+      batch.status = 'error';
+      batch.item.status.textContent = `Erreur : ${error.message}`;
+      batch.item.status.style.color = 'var(--danger)';
+      toast(`Échec de l’envoi : ${error.message}`, 'bad');
+    }
+    batch.item.fileLabel.textContent = '';
+  } finally {
+    batch.item.pauseBtn.disabled = true;
+    batch.item.cancelBtn.disabled = true;
+    if (sessionSelect) sessionSelect.disabled = !selectedSessionId;
+    await Promise.all([loadHistory(), loadOutbox()]);
+    if (activeBatch === batch) activeBatch = null;
+    setTimeout(() => {
+      try {
+        batch.item.li.remove();
+      } catch {
+        // ignore
+      }
+    }, 4000);
+  }
+}
+
+init();
