@@ -3,7 +3,12 @@ const HOST_TOKEN_KEY = 'phonebridge.hostToken';
 const RESUME_KEY = 'phonebridge.resume';
 const SESSION_KEY = 'phonebridge.session';
 const PUBLIC_BASE_KEY = 'phonebridge.publicBase';
+const INBOX_DB_NAME = 'phonebridge';
+const INBOX_DB_STORE = 'handles';
+const INBOX_DIR_KEY = 'inboxDir';
+const SAVED_INBOX_PREFIX = 'phonebridge.savedInbox.';
 const HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const IS_LOCAL_PAGE = HOSTNAMES.has(location.hostname);
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -18,21 +23,35 @@ let hasShownPairingHint = false;
 let selectedSessionId = localStorage.getItem(SESSION_KEY) || '';
 let activeBatch = null;
 let currentDirection = isHost ? 'toPhone' : 'toPC';
+let selectedTargetId = '';
+let roomMembers = [];
+let currentInvite = null;
+let creatingGuest = false;
+let inboxDirHandle = null;
+let autoReceivePermission = 'none';
+let autoReceiveBusy = false;
+let autoReceivePending = false;
 
 class UploadCanceled extends Error {}
 
 function authHeaders(extra = {}) {
   const headers = { ...extra };
+  if (isHost) {
+    if (hostToken) headers['x-host-token'] = hostToken;
+    if (selectedSessionId) headers['x-session-id'] = selectedSessionId;
+    return headers;
+  }
   if (token) headers['x-device-token'] = token;
-  if (hostToken) headers['x-host-token'] = hostToken;
-  if (isHost && selectedSessionId) headers['x-session-id'] = selectedSessionId;
   return headers;
 }
 
 function authQuery() {
   const params = new URLSearchParams();
-  if (hostToken) params.set('host', hostToken);
-  else if (token) params.set('token', token);
+  if (isHost) {
+    if (hostToken) params.set('host', hostToken);
+  } else if (token) {
+    params.set('token', token);
+  }
   return params.toString();
 }
 
@@ -78,7 +97,8 @@ function handleAuthError(error) {
   }
   if (!isHost) {
     clearToken();
-    showPairing('Session expirée. Réappairez l’appareil.');
+    me = null;
+    createGuest();
     return true;
   }
   return false;
@@ -127,6 +147,280 @@ function setOnline(online) {
   $('#statusText').textContent = online ? 'Connecté' : 'Hors ligne';
 }
 
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(INBOX_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(INBOX_DB_STORE)) {
+        db.createObjectStore(INBOX_DB_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function idbGet(key) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(INBOX_DB_STORE, 'readonly');
+    const request = transaction.objectStore(INBOX_DB_STORE).get(key);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function idbPut(key, value) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(INBOX_DB_STORE, 'readwrite');
+    transaction.objectStore(INBOX_DB_STORE).put(value, key);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+}
+
+function savedInboxKey() {
+  const scope = isHost ? selectedSessionId || 'host' : (me && me.id) || 'device';
+  return `${SAVED_INBOX_PREFIX}${scope}`;
+}
+
+function readSavedInbox() {
+  try {
+    const raw = localStorage.getItem(savedInboxKey());
+    const values = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(values) ? values : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSavedInbox(values) {
+  try {
+    localStorage.setItem(savedInboxKey(), JSON.stringify([...values].slice(-5000)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function updateAutoReceiveUi() {
+  const hint = $('#autoReceiveHint');
+  const button = $('#autoReceiveBtn');
+  if (!hint || !button) return;
+  if (IS_LOCAL_PAGE) {
+    hint.textContent = 'Mode local : les fichiers sont déjà enregistrés dans Téléchargements\\PhoneDrop.';
+    button.classList.add('hidden');
+    return;
+  }
+  if (!('showDirectoryPicker' in window)) {
+    hint.textContent = 'Réception automatique non disponible dans ce navigateur. Utilise « Télécharger ».';
+    button.classList.add('hidden');
+    return;
+  }
+  button.classList.remove('hidden');
+  if (!inboxDirHandle) {
+    hint.textContent = 'Choisis le dossier PhoneDrop dans Téléchargements. Garde cet onglet ouvert pour recevoir les fichiers automatiquement.';
+    button.textContent = 'Choisir le dossier';
+    return;
+  }
+  if (autoReceivePermission === 'granted') {
+    hint.textContent = `Réception automatique activée vers « ${inboxDirHandle.name} ». Garde cet onglet ouvert pour recevoir les fichiers.`;
+    button.textContent = 'Changer';
+    return;
+  }
+  hint.textContent = `Autorise l’accès au dossier « ${inboxDirHandle.name} » pour recevoir les fichiers.`;
+  button.textContent = 'Autoriser';
+}
+
+async function initAutoReceive() {
+  if (IS_LOCAL_PAGE) {
+    updateAutoReceiveUi();
+    return;
+  }
+  if (!('showDirectoryPicker' in window)) {
+    autoReceivePermission = 'unsupported';
+    updateAutoReceiveUi();
+    return;
+  }
+  try {
+    const handle = await idbGet(INBOX_DIR_KEY);
+    if (!handle) {
+      autoReceivePermission = 'none';
+      updateAutoReceiveUi();
+      return;
+    }
+    inboxDirHandle = handle;
+    autoReceivePermission =
+      typeof handle.queryPermission === 'function'
+        ? await handle.queryPermission({ mode: 'readwrite' })
+        : 'granted';
+  } catch {
+    autoReceivePermission = 'none';
+  }
+  updateAutoReceiveUi();
+}
+
+async function chooseInboxDir() {
+  if (!('showDirectoryPicker' in window)) {
+    toast('Réception automatique non disponible dans ce navigateur.', 'bad');
+    return;
+  }
+  try {
+    const handle = await window.showDirectoryPicker({
+      id: 'phonebridge-inbox',
+      mode: 'readwrite',
+      startIn: 'downloads',
+    });
+    inboxDirHandle = handle;
+    autoReceivePermission =
+      typeof handle.queryPermission === 'function'
+        ? await handle.queryPermission({ mode: 'readwrite' })
+        : 'granted';
+    try {
+      await idbPut(INBOX_DIR_KEY, handle);
+    } catch {
+      // the handle still works for this session
+    }
+    updateAutoReceiveUi();
+    toast('Réception automatique activée.');
+    await loadInbox();
+  } catch (error) {
+    if (error && error.name === 'AbortError') return;
+    toast((error && error.message) || 'Dossier non sélectionné.', 'bad');
+  }
+}
+
+async function handleAutoReceiveClick() {
+  if (!('showDirectoryPicker' in window)) {
+    toast('Réception automatique non disponible dans ce navigateur.', 'bad');
+    return;
+  }
+  if (!inboxDirHandle) {
+    await chooseInboxDir();
+    return;
+  }
+  if (autoReceivePermission === 'granted') {
+    await chooseInboxDir();
+    return;
+  }
+  try {
+    autoReceivePermission =
+      typeof inboxDirHandle.requestPermission === 'function'
+        ? await inboxDirHandle.requestPermission({ mode: 'readwrite' })
+        : 'granted';
+  } catch {
+    autoReceivePermission = 'denied';
+  }
+  updateAutoReceiveUi();
+  if (autoReceivePermission === 'granted') {
+    toast('Réception automatique activée.');
+    await loadInbox();
+  } else {
+    toast('Autorisation du dossier refusée.', 'bad');
+  }
+}
+
+function sanitizeName(value, fallback) {
+  const cleaned = String(value || '')
+    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+  return cleaned || fallback;
+}
+
+function inboxFolderName(item) {
+  const from = sanitizeName(item.from, 'Appareil');
+  const scope = isHost ? selectedSessionId : me && me.id;
+  const short = String(scope || '').slice(0, 6) || 'device';
+  return `${from} - ${short}`;
+}
+
+async function uniqueInboxName(dir, name) {
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : '';
+  let candidate = name;
+  for (let index = 1; index < 1000; index += 1) {
+    try {
+      await dir.getFileHandle(candidate);
+    } catch (error) {
+      if (error && error.name === 'NotFoundError') return candidate;
+    }
+    candidate = `${base} (${index})${extension}`;
+  }
+  return `${base} (${Date.now()})${extension}`;
+}
+
+async function downloadInboxBlob(item) {
+  const query = authQuery();
+  const response = await fetch(
+    `/api/inbox/${encodeURIComponent(item.id)}/download${query ? `?${query}` : ''}`,
+    { headers: authHeaders() },
+  );
+  if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
+  return response.blob();
+}
+
+async function saveInboxBlob(item, blob) {
+  const folder = await inboxDirHandle.getDirectoryHandle(inboxFolderName(item), { create: true });
+  const fileName = sanitizeName(item.name, 'fichier');
+  const finalName = await uniqueInboxName(folder, fileName);
+  const fileHandle = await folder.getFileHandle(finalName, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(blob);
+  await writable.close();
+  return finalName;
+}
+
+async function autoSaveInbox(items) {
+  if (IS_LOCAL_PAGE || !inboxDirHandle || !me) return;
+  if (isHost && !selectedSessionId) return;
+  if (autoReceiveBusy) {
+    autoReceivePending = true;
+    return;
+  }
+  let permission = autoReceivePermission;
+  try {
+    if (typeof inboxDirHandle.queryPermission === 'function') {
+      permission = await inboxDirHandle.queryPermission({ mode: 'readwrite' });
+    }
+  } catch {
+    permission = 'denied';
+  }
+  autoReceivePermission = permission;
+  if (permission !== 'granted') {
+    updateAutoReceiveUi();
+    return;
+  }
+  autoReceiveBusy = true;
+  const saved = readSavedInbox();
+  try {
+    for (const item of items) {
+      if (saved.has(item.id)) continue;
+      const blob = await downloadInboxBlob(item);
+      const name = await saveInboxBlob(item, blob);
+      saved.add(item.id);
+      writeSavedInbox(saved);
+      toast(`Reçu sur ce PC : ${name}`);
+    }
+  } catch (error) {
+    toast((error && error.message) || 'Échec de la réception automatique.', 'bad');
+  } finally {
+    autoReceiveBusy = false;
+    if (autoReceivePending) {
+      autoReceivePending = false;
+      await loadInbox();
+    }
+  }
+}
+
+function bindAutoReceive() {
+  const button = $('#autoReceiveBtn');
+  if (button) button.addEventListener('click', handleAutoReceiveClick);
+}
+
 function activateTab(name) {
   for (const tab of $$('.tab')) tab.classList.toggle('active', tab.dataset.tab === name);
   for (const panel of $$('.tabpanel')) panel.classList.remove('active');
@@ -146,6 +440,7 @@ async function init() {
   bindTransfers();
   bindClipboard();
   bindDevices();
+  bindAutoReceive();
 
   const params = new URLSearchParams(location.search);
   const hostParam = params.get('host');
@@ -173,6 +468,12 @@ async function init() {
   }
 
   const pairParam = params.get('pair');
+  const joinParam = params.get('join');
+
+  if (joinParam) {
+    await joinWithToken(joinParam);
+    return;
+  }
 
   if (token) {
     try {
@@ -190,7 +491,56 @@ async function init() {
     return;
   }
 
-  showPairing();
+  await createGuest();
+}
+
+async function createGuest() {
+  if (creatingGuest) return;
+  creatingGuest = true;
+  try {
+    const device = await api('/api/guest', {
+      method: 'POST',
+      body: JSON.stringify({ name: guessName() }),
+    });
+    setToken(device.token);
+    me = device;
+    await enterApp();
+  } catch (error) {
+    showPairing((error && error.message) || 'Impossible de créer la session.');
+  } finally {
+    creatingGuest = false;
+  }
+}
+
+async function joinWithToken(joinToken) {
+  try {
+    const device = await api('/api/invite/join', {
+      method: 'POST',
+      body: JSON.stringify({ token: joinToken, name: guessName() }),
+    });
+    setToken(device.token);
+    me = device;
+    selectedTargetId = '';
+    const url = new URL(location.href);
+    url.searchParams.delete('join');
+    history.replaceState({}, '', `${url.pathname}${url.search}`);
+    await enterApp();
+  } catch (error) {
+    toast((error && error.message) || 'Lien de connexion invalide.', 'bad');
+    const url = new URL(location.href);
+    url.searchParams.delete('join');
+    history.replaceState({}, '', `${url.pathname}${url.search}`);
+    if (token) {
+      try {
+        me = await api('/api/me');
+        await enterApp();
+        return;
+      } catch {
+        clearToken();
+      }
+    }
+    await createGuest();
+  }
 }
 
 async function pairWithToken(pairToken) {
@@ -225,31 +575,46 @@ function showPairing(message) {
 }
 
 async function enterApp() {
-  currentDirection = isHost ? 'toPhone' : 'toPC';
+  const legacy = !isHost && me && me.legacy;
+  currentDirection = isHost ? 'toPhone' : legacy ? 'toPC' : 'toPeer';
   $('#pairingView').classList.add('hidden');
   $('#mainView').classList.remove('hidden');
   $('#deviceLabel').textContent = me && me.host ? 'Ordinateur hôte' : (me && me.name) || '';
   $('#hostPairCard').classList.toggle('hidden', !isHost);
+  $('#guestInviteCard').classList.toggle('hidden', isHost || legacy);
   $('#sessionWrap').classList.toggle('hidden', !isHost);
+  $('#targetRow').classList.toggle('hidden', isHost || legacy);
   $('#disconnectBtn').classList.toggle('hidden', isHost);
-  $('#inboxCard').classList.toggle('hidden', !isHost);
+  $('#outboxCard').classList.toggle('hidden', !isHost);
+  $('#inboxCard').classList.remove('hidden');
+  $('#leaveRoomBtn').classList.toggle('hidden', isHost || legacy);
+  $('#devicesTitle').textContent = isHost ? 'Appareils appairés' : 'Appareils connectés';
   $('#inboxHint').textContent = isHost
     ? 'Fichiers envoyés par le téléphone sélectionné, téléchargeables ici.'
-    : '';
-  $('#sendTitle').textContent = isHost ? 'Envoyer vers le téléphone' : 'Envoyer vers l’ordinateur';
+    : 'Fichiers envoyés par les appareils de cette connexion.';
+  $('#sendTitle').textContent = isHost
+    ? 'Envoyer vers le téléphone'
+    : legacy
+      ? 'Envoyer vers l’ordinateur'
+      : 'Envoyer un fichier';
   $('#sendHint').textContent = isHost
     ? 'Les fichiers apparaîtront dans « Fichiers disponibles » du téléphone sélectionné.'
-    : 'Les fichiers sont enregistrés dans Téléchargements\\PhoneDrop, dans le sous-dossier de cet appareil.';
+    : legacy
+      ? 'Les fichiers sont enregistrés dans Téléchargements\\PhoneDrop.'
+      : 'Choisissez un destinataire connecté avant d’envoyer.';
   $('#outboxHint').textContent = isHost
     ? 'Fichiers mis à disposition du téléphone sélectionné.'
-    : 'Fichiers envoyés depuis l’ordinateur.';
+    : '';
 
+  await initAutoReceive();
   connectSocket();
   await loadDevices();
   await Promise.all([loadHistory(), loadOutbox(), loadInbox(), loadClipboard()]);
   if (isHost) {
     await loadHostInfo();
     await loadPairingInfo();
+  } else if (!legacy) {
+    await loadInvite();
   }
 }
 
@@ -289,8 +654,11 @@ function connectSocket() {
   }
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const params = new URLSearchParams();
-  if (hostToken) params.set('host', hostToken);
-  else if (token) params.set('token', token);
+  if (isHost) {
+    if (hostToken) params.set('host', hostToken);
+  } else if (token) {
+    params.set('token', token);
+  }
   const query = params.toString() ? `?${params.toString()}` : '';
   socket = new WebSocket(`${proto}://${location.host}/ws${query}`);
 
@@ -309,7 +677,8 @@ function connectSocket() {
       }
       if (!isHost) {
         clearToken();
-        showPairing('Session expirée. Réappairez l’appareil.');
+        me = null;
+        createGuest();
       }
       return;
     }
@@ -326,8 +695,8 @@ function connectSocket() {
     }
     if (message.event === 'clipboard') {
       const sessionId = message.data && message.data.sessionId;
-      const mine = isHost ? selectedSessionId : me && me.id;
-      if (!sessionId || sessionId === mine) renderClipboard(message.data);
+      if (!isHost) renderClipboard(message.data);
+      else if (!sessionId || sessionId === selectedSessionId) renderClipboard(message.data);
     } else if (message.event === 'history') {
       loadHistory();
     } else if (message.event === 'outbox') {
@@ -343,7 +712,9 @@ function connectSocket() {
 async function loadDevices() {
   try {
     const devices = await api('/api/devices');
+    roomMembers = devices.filter((device) => !me || device.id !== me.id);
     renderDevices(devices);
+    renderTargetSelector(roomMembers);
     const changed = renderSessionSelector(devices);
     if (changed) await refreshScoped();
     if (isHost && devices.length === 0 && !hasShownPairingHint) {
@@ -353,6 +724,58 @@ async function loadDevices() {
   } catch (error) {
     handleAuthError(error);
   }
+}
+
+function renderTargetSelector(members) {
+  if (isHost) return;
+  if (me && me.legacy) {
+    $('#targetRow').classList.add('hidden');
+    return;
+  }
+  const select = $('#targetSelect');
+  const hint = $('#targetHint');
+  if (!select) return;
+  const previous = selectedTargetId;
+  select.innerHTML = '';
+  if (!members.length) {
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'Aucun appareil connecté';
+    select.append(option);
+    select.disabled = true;
+    selectedTargetId = '';
+    if (hint) hint.textContent = 'Ouvrez l’onglet Appareils pour connecter un téléphone ou un autre ordinateur.';
+    return;
+  }
+  select.disabled = false;
+  for (const member of members) {
+    const option = document.createElement('option');
+    option.value = member.id;
+    option.textContent = member.name;
+    select.append(option);
+  }
+  if (!members.some((member) => member.id === selectedTargetId)) {
+    selectedTargetId = members[0].id;
+  }
+  select.value = selectedTargetId;
+  if (hint) {
+    const target = members.find((member) => member.id === selectedTargetId);
+    hint.textContent = target ? `Les fichiers seront envoyés à « ${target.name} ».` : '';
+  }
+  currentDirection = 'toPeer';
+  if (previous !== selectedTargetId) renderSendHint();
+}
+
+function renderSendHint() {
+  if (isHost) return;
+  if (me && me.legacy) {
+    $('#sendHint').textContent = 'Les fichiers sont enregistrés dans Téléchargements\\PhoneDrop.';
+    return;
+  }
+  const target = roomMembers.find((member) => member.id === selectedTargetId);
+  $('#sendHint').textContent = target
+    ? `Envoi vers « ${target.name} ».`
+    : 'Connectez un appareil pour commencer.';
 }
 
 function renderSessionSelector(devices) {
@@ -408,11 +831,14 @@ async function loadOutbox() {
 }
 
 async function loadInbox() {
-  if (!isHost) return;
   try {
-    renderInbox(await api('/api/inbox'));
+    const items = await api('/api/inbox');
+    renderInbox(items);
+    await autoSaveInbox(items);
+    return items;
   } catch (error) {
     handleAuthError(error);
+    return [];
   }
 }
 
@@ -445,6 +871,47 @@ async function loadPairingInfo() {
     } catch {
       // ignore
     }
+  }
+}
+
+async function loadInvite() {
+  if (isHost || (me && me.legacy)) return;
+  try {
+    currentInvite = await api('/api/invite', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    renderInvite(currentInvite);
+  } catch (error) {
+    handleAuthError(error);
+  }
+}
+
+function renderInvite(invite) {
+  if (!invite) return;
+  const image = $('#guestQrImage');
+  if (image && invite.qr) image.src = invite.qr;
+  const input = $('#guestJoinUrl');
+  if (input) input.value = invite.joinUrl || '';
+  const hint = $('#guestInviteHint');
+  if (hint) {
+    hint.textContent = invite.expiresAt
+      ? `Lien valable jusqu’à ${new Date(invite.expiresAt).toLocaleTimeString('fr-FR')}.`
+      : '';
+  }
+  const copy = $('#copyGuestJoinUrl');
+  if (copy) {
+    copy.onclick = async () => {
+      const value = $('#guestJoinUrl').value;
+      try {
+        await navigator.clipboard.writeText(value);
+        toast('Lien de connexion copié.', 'good');
+      } catch {
+        $('#guestJoinUrl').select();
+        document.execCommand('copy');
+        toast('Lien copié.', 'good');
+      }
+    };
   }
 }
 
@@ -614,22 +1081,20 @@ function renderInbox(items) {
     download.href = `/api/inbox/${encodeURIComponent(item.id)}/download${query ? `?${query}` : ''}`;
     actions.append(download);
 
-    if (isHost) {
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      remove.className = 'danger small';
-      remove.textContent = 'Supprimer';
-      remove.addEventListener('click', async () => {
-        try {
-          await api(`/api/inbox/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-          await loadInbox();
-          toast('Fichier supprimé.');
-        } catch (error) {
-          toast(error.message, 'bad');
-        }
-      });
-      actions.append(remove);
-    }
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'danger small';
+    remove.textContent = 'Supprimer';
+    remove.addEventListener('click', async () => {
+      try {
+        await api(`/api/inbox/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        await loadInbox();
+        toast('Fichier supprimé.');
+      } catch (error) {
+        toast(error.message, 'bad');
+      }
+    });
+    actions.append(remove);
 
     li.append(main, actions);
     list.append(li);
@@ -649,7 +1114,14 @@ function renderHistory(items) {
     name.textContent = item.name;
     const sub = document.createElement('div');
     sub.className = 'item-sub';
-    const direction = item.direction === 'toPC' ? 'Téléphone → PC' : 'PC → Téléphone';
+    let direction = item.direction === 'toPC' ? 'Téléphone → PC' : 'PC → Téléphone';
+    if (item.direction === 'toPeer') {
+      if (me && item.deviceId === me.id) {
+        direction = `Envoyé à ${item.targetName || 'un appareil'}`;
+      } else {
+        direction = `Reçu de ${item.deviceName || 'un appareil'}`;
+      }
+    }
     sub.textContent = `${direction} • ${fmtSize(item.size)} • ${fmtDate(item.time)}`;
     main.append(name, sub);
 
@@ -675,7 +1147,8 @@ function renderDevices(devices) {
     name.textContent = device.name;
     const sub = document.createElement('div');
     sub.className = 'item-sub';
-    sub.textContent = `Dernière connexion : ${fmtDate(device.lastSeen)}`;
+    const self = me && device.id === me.id;
+    sub.textContent = `${self ? 'Vous • ' : ''}Dernière connexion : ${fmtDate(device.lastSeen)}`;
     main.append(name, sub);
 
     li.append(main);
@@ -792,12 +1265,57 @@ function bindDevices() {
     });
   }
 
+  const targetSelect = $('#targetSelect');
+  if (targetSelect) {
+    targetSelect.addEventListener('change', () => {
+      if (activeBatch && (activeBatch.status === 'running' || activeBatch.status === 'paused')) {
+        targetSelect.value = selectedTargetId;
+        toast('Attendez la fin de l’envoi pour changer de destinataire.', 'bad');
+        return;
+      }
+      selectedTargetId = targetSelect.value;
+      renderTargetSelector(roomMembers);
+      renderSendHint();
+    });
+  }
+
+  const refreshInvite = $('#refreshInvite');
+  if (refreshInvite) {
+    refreshInvite.addEventListener('click', async () => {
+      await loadInvite();
+      toast('Nouveau lien de connexion généré.');
+    });
+  }
+
+  const leaveRoomBtn = $('#leaveRoomBtn');
+  if (leaveRoomBtn) leaveRoomBtn.addEventListener('click', leaveRoom);
+
   const disconnectBtn = $('#disconnectBtn');
   if (disconnectBtn) disconnectBtn.addEventListener('click', disconnectDevice);
 }
 
+async function leaveRoom() {
+  if (!window.confirm('Quitter cette connexion ? L’historique de cette connexion sera effacé.')) {
+    return;
+  }
+  try {
+    const result = await api('/api/room/leave', { method: 'POST' });
+    if (result && result.device) me = result.device;
+  } catch (error) {
+    if (handleAuthError(error)) return;
+    toast(error.message, 'bad');
+    return;
+  }
+  selectedTargetId = '';
+  roomMembers = [];
+  currentInvite = null;
+  await Promise.all([loadDevices(), loadHistory(), loadClipboard(), loadInbox()]);
+  await loadInvite();
+  toast('Vous avez quitté la connexion.');
+}
+
 async function disconnectDevice() {
-  if (!window.confirm('Se déconnecter ? Cet appareil devra être réappairé.')) return;
+  if (!window.confirm('Se déconnecter ? Cet appareil quittera la connexion et son historique sera effacé.')) return;
   try {
     await api('/api/logout', { method: 'POST' });
   } catch {
@@ -814,7 +1332,9 @@ async function disconnectDevice() {
     socket = null;
   }
   me = null;
-  showPairing('Appareil déconnecté. Scannez le QR code de l’ordinateur pour le reconnecter.');
+  selectedTargetId = '';
+  roomMembers = [];
+  await createGuest();
 }
 
 function bindTransfers() {
@@ -1130,6 +1650,7 @@ async function uploadFileInBatch(batch, file) {
         size: file.size,
         relativePath,
         direction: batch.direction,
+        targetId: batch.targetId,
       }),
     });
   }
@@ -1195,11 +1716,18 @@ async function uploadBatch(files) {
     toast('Appairez puis sélectionnez un téléphone avant d’envoyer.', 'bad');
     return;
   }
+  const legacy = !isHost && me && me.legacy;
+  if (!isHost && !legacy && !selectedTargetId) {
+    toast('Connectez un appareil avant d’envoyer un fichier.', 'bad');
+    return;
+  }
 
+  const direction = isHost ? 'toPhone' : legacy ? 'toPC' : 'toPeer';
   const batch = {
     status: 'running',
     files: list,
-    direction: currentDirection,
+    direction,
+    targetId: isHost || legacy ? '' : selectedTargetId,
     totalBytes: list.reduce((sum, file) => sum + file.size, 0),
     doneBytes: 0,
     current: null,

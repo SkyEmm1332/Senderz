@@ -54,6 +54,8 @@ function publicSession(session) {
     direction: meta.direction,
     sessionId: meta.sessionId,
     targetDeviceId: meta.targetDeviceId,
+    deviceId: meta.deviceId,
+    roomId: meta.roomId || null,
     received: [...meta.received],
   };
 }
@@ -68,6 +70,7 @@ export function initUpload({
   sessionId,
   targetDeviceId,
   targetName,
+  roomId,
 }) {
   const id = crypto.randomUUID();
   const bytes = Number(size) || 0;
@@ -86,6 +89,7 @@ export function initUpload({
     sessionId,
     targetDeviceId: targetDeviceId || null,
     targetName: targetName || null,
+    roomId: roomId || null,
     chunkSize: CHUNK_SIZE,
     totalChunks,
     received: [],
@@ -182,6 +186,7 @@ export async function completeUpload(id) {
     sessionId: meta.sessionId,
     targetDeviceId: meta.targetDeviceId,
     targetName: meta.targetName,
+    roomId: meta.roomId || null,
     status: 'ok',
   });
 
@@ -194,6 +199,8 @@ export async function completeUpload(id) {
     size: meta.size,
     sessionId: meta.sessionId,
     targetDeviceId: meta.targetDeviceId,
+    deviceId: meta.deviceId,
+    roomId: meta.roomId || null,
     finalPath: meta.direction === 'toPC' ? finalPath : undefined,
     completedAt: meta.completedAt,
   };
@@ -205,10 +212,12 @@ export function uploadStatus(id) {
   return { ...publicSession(session), received: [...session.meta.received] };
 }
 
-export function cancelUpload(id, { sessionId, host } = {}) {
+export function cancelUpload(id, { sessionId, deviceId, host } = {}) {
   const session = sessions.get(id);
   if (!session) return false;
-  if (!host && session.meta.sessionId !== sessionId) return false;
+  if (!host && session.meta.deviceId !== deviceId && session.meta.sessionId !== sessionId) {
+    return false;
+  }
   sessions.delete(id);
   try {
     fs.unlinkSync(session.meta.partPath);
@@ -305,6 +314,8 @@ export function listInbox(sessionId) {
           size: meta.size,
           createdAt: meta.completedAt || meta.createdAt,
           from: meta.deviceName || 'Téléphone',
+          fromId: meta.deviceId || null,
+          roomId: meta.roomId || null,
         });
       }
     } catch {

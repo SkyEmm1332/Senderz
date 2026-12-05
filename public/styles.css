@@ -395,6 +395,22 @@ button.danger {
   margin: 4px 0;
 }
 
+.target-row {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(23, 35, 60, 0.5);
+}
+
+.target-row select {
+  width: 100%;
+}
+
+.target-row .muted {
+  margin: 8px 0 0;
+}
+
 .list {
   list-style: none;
   margin: 0;

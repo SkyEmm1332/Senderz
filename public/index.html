@@ -73,10 +73,15 @@
                 <input id="fileInput" type="file" multiple hidden />
                 <input id="folderInput" type="file" webkitdirectory multiple hidden />
               </div>
+              <div id="targetRow" class="target-row hidden">
+                <label class="field-label" for="targetSelect">Destinataire</label>
+                <select id="targetSelect"></select>
+                <p id="targetHint" class="muted"></p>
+              </div>
               <ul id="progressList" class="list progress-list"></ul>
             </div>
 
-            <div class="card">
+            <div id="outboxCard" class="card">
               <div class="card-head">
                 <h2>Fichiers disponibles</h2>
                 <button id="refreshOutbox" class="ghost small" type="button">Actualiser</button>
@@ -87,8 +92,15 @@
 
             <div id="inboxCard" class="card hidden">
               <div class="card-head">
-                <h2>Fichiers reçus du téléphone</h2>
+                <h2>Fichiers reçus</h2>
                 <button id="refreshInbox" class="ghost small" type="button">Actualiser</button>
+              </div>
+              <div class="card-head">
+                <div>
+                  <strong>Réception automatique sur ce PC</strong>
+                  <p class="muted" id="autoReceiveHint">Choisis le dossier PhoneDrop dans Téléchargements.</p>
+                </div>
+                <button id="autoReceiveBtn" class="ghost small" type="button">Choisir le dossier</button>
               </div>
               <p class="muted" id="inboxHint"></p>
               <ul id="inboxList" class="list"></ul>
@@ -118,6 +130,28 @@
           </div>
 
           <div id="tab-devices" class="tabpanel">
+            <div id="guestInviteCard" class="card hidden">
+              <div class="card-head">
+                <h2>Connecter un appareil</h2>
+                <button id="refreshInvite" class="ghost small" type="button">Nouveau lien</button>
+              </div>
+              <div class="pair-grid">
+                <div class="qr-wrap"><img id="guestQrImage" alt="QR code de connexion" /></div>
+                <div class="pair-info">
+                  <p class="muted">
+                    Scannez ce QR code ou ouvrez le lien sur l’appareil à connecter. La connexion
+                    est privée à ce groupe : seuls les appareils connectés peuvent s’envoyer des
+                    fichiers.
+                  </p>
+                  <label class="field-label" for="guestJoinUrl">Lien de connexion</label>
+                  <div class="pair-link-row">
+                    <input id="guestJoinUrl" type="text" readonly />
+                    <button id="copyGuestJoinUrl" class="ghost small" type="button">Copier</button>
+                  </div>
+                  <p class="muted" id="guestInviteHint"></p>
+                </div>
+              </div>
+            </div>
             <div id="hostPairCard" class="card hidden">
               <div class="card-head">
                 <h2>Appairer un appareil</h2>
@@ -163,7 +197,10 @@
               </div>
             </div>
             <div class="card">
-              <div class="card-head"><h2>Appareils appairés</h2></div>
+              <div class="card-head">
+                <h2 id="devicesTitle">Appareils appairés</h2>
+                <button id="leaveRoomBtn" class="ghost small hidden" type="button">Quitter la connexion</button>
+              </div>
               <ul id="deviceList" class="list"></ul>
               <p class="muted" id="inboxInfo"></p>
             </div>

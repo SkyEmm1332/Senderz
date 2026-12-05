@@ -7,7 +7,18 @@ import QRCode from 'qrcode';
 import { WebSocketServer } from 'ws';
 
 import { HOST_TOKEN_FILE, INBOX_DIR, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
-import { createDevice, getDevice, listDevices, revokeDevice, verifyToken } from './devices.js';
+import {
+  createDevice,
+  getDevice,
+  leaveRoom,
+  listDevices,
+  listRoomMembers,
+  revokeDevice,
+  roomIdFor,
+  sameRoom,
+  setRoom,
+  verifyToken,
+} from './devices.js';
 import { currentSession, refreshSession, validatePairing } from './pairing.js';
 import { clearHistory, listHistory } from './history.js';
 import { clearClipboard, getClipboard, setClipboard } from './clipboard.js';
@@ -118,20 +129,27 @@ function recordPairFailure(ip) {
 }
 
 function auth(req, res, next) {
+  const token = req.get('x-device-token') || req.query.token;
+  if (token) {
+    const device = verifyToken(token);
+    if (device) {
+      req.device = { ...device, host: false };
+      req.sessionId = device.id;
+      req.roomId = roomIdFor(device.id);
+      return next();
+    }
+    if (!isHostRequest(req)) {
+      return res.status(401).json({ error: 'Appareil non appairé' });
+    }
+  }
   if (isHostRequest(req)) {
     const requested = req.get('x-session-id') || req.query.session || '';
     req.device = { id: 'host', name: 'Cet ordinateur', host: true };
     req.sessionId = requested && getDevice(requested) ? requested : null;
+    req.roomId = req.sessionId ? roomIdFor(req.sessionId) : null;
     return next();
   }
-  const token = req.get('x-device-token') || req.query.token;
-  const device = verifyToken(token);
-  if (!device) {
-    return res.status(401).json({ error: 'Appareil non appairé' });
-  }
-  req.device = { ...device, host: false };
-  req.sessionId = device.id;
-  return next();
+  return res.status(401).json({ error: 'Appareil non appairé' });
 }
 
 function hostOnly(req, res, next) {
@@ -139,6 +157,10 @@ function hostOnly(req, res, next) {
     return res.status(403).json({ error: 'Réservé à l’ordinateur hôte' });
   }
   return next();
+}
+
+function ownsUpload(req, status) {
+  return Boolean(req.device.host || (status && status.deviceId === req.device.id));
 }
 
 const VIRTUAL_IFACE = /vEthernet|WSL|Docker|VirtualBox|VMware|Hyper-V|Tailscale|ZeroTier|Bluetooth|Loopback/i;
@@ -268,6 +290,74 @@ async function pairingPayload(base) {
   };
 }
 
+const INVITE_TTL_MS = 10 * 60 * 1000;
+const invites = new Map();
+const guestHits = new Map();
+const GUEST_WINDOW_MS = 10 * 60 * 1000;
+const GUEST_MAX_PER_WINDOW = 60;
+
+function requestBase(req, desired) {
+  const requested = normalizeBase(desired);
+  if (requested) return requested;
+  const origin = normalizeBase(req.get('origin'));
+  if (origin) return origin;
+  const proto = String(req.get('x-forwarded-proto') || req.protocol || 'http').split(',')[0].trim();
+  const host = req.get('x-forwarded-host') || req.get('host');
+  const fromHeaders = normalizeBase(`${proto}://${host}`);
+  if (fromHeaders) return fromHeaders;
+  return envPublicBase() || lanUrls()[0] || `http://localhost:${PORT}`;
+}
+
+function pruneInvites() {
+  const now = Date.now();
+  for (const [token, invite] of invites) {
+    if (invite.expiresAt <= now) invites.delete(token);
+  }
+}
+
+function findInvite({ token, pin } = {}) {
+  pruneInvites();
+  if (token) return invites.get(String(token)) || null;
+  if (pin) {
+    for (const invite of invites.values()) {
+      if (invite.pin === String(pin)) return invite;
+    }
+  }
+  return null;
+}
+
+function guestAllowed(ip) {
+  const now = Date.now();
+  const entry = guestHits.get(ip);
+  if (!entry || entry.reset <= now) {
+    guestHits.set(ip, { count: 1, reset: now + GUEST_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= GUEST_MAX_PER_WINDOW) return false;
+  entry.count += 1;
+  return true;
+}
+
+async function invitePayload(req, invite) {
+  const base = requestBase(req, invite.base);
+  const joinUrl = `${base}/?join=${invite.token}`;
+  let qr = null;
+  try {
+    qr = await QRCode.toDataURL(joinUrl, { margin: 1, width: 320 });
+  } catch {
+    // QR is optional; the link still works
+  }
+  return {
+    pin: invite.pin,
+    token: invite.token,
+    joinUrl,
+    qr,
+    primary: base,
+    urls: [base],
+    expiresAt: new Date(invite.expiresAt).toISOString(),
+  };
+}
+
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 app.get('/api/info', hostOnly, (req, res) => {
@@ -307,9 +397,118 @@ app.post('/api/pair', (req, res) => {
     return res.status(401).json({ error: 'Code ou QR invalide ou expiré' });
   }
   pairFailures.delete(ip);
-  const { device, token } = createDevice(name);
+  const { device, token } = createDevice(name, { legacy: true });
   broadcast('devices', { devices: listDevices() });
   return res.json({ ...device, token });
+});
+
+app.post('/api/guest', (req, res) => {
+  const ip = clientIp(req);
+  if (!guestAllowed(ip)) {
+    return res.status(429).json({ error: 'Trop de nouvelles sessions. Réessayez plus tard.' });
+  }
+  const { device, token } = createDevice((req.body || {}).name, { local: isLoopback(req) });
+  broadcast('devices', { roomId: device.roomId, devices: listRoomMembers(device.roomId) }, { roomId: device.roomId });
+  return res.json({ ...device, token });
+});
+
+app.post('/api/invite', auth, async (req, res) => {
+  if (req.device.host) {
+    return res.status(400).json({ error: 'Ouvrez l’interface appareil pour créer une connexion.' });
+  }
+  const base = (req.body || {}).base;
+  if (base && !normalizeBase(base)) {
+    return res.status(400).json({ error: 'Adresse publique invalide' });
+  }
+  pruneInvites();
+  for (const [token, invite] of invites) {
+    if (invite.ownerId === req.device.id) invites.delete(token);
+  }
+  const invite = {
+    token: crypto.randomBytes(18).toString('hex'),
+    pin: String(crypto.randomInt(0, 1_000_000)).padStart(6, '0'),
+    ownerId: req.device.id,
+    ownerName: req.device.name,
+    roomId: req.roomId || req.device.id,
+    base: normalizeBase(base) || null,
+    createdAt: Date.now(),
+    expiresAt: Date.now() + INVITE_TTL_MS,
+  };
+  invites.set(invite.token, invite);
+  return res.json(await invitePayload(req, invite));
+});
+
+app.post('/api/invite/join', (req, res) => {
+  const invite = findInvite({
+    token: (req.body || {}).token || req.query.invite,
+    pin: (req.body || {}).pin,
+  });
+  if (!invite) {
+    return res.status(401).json({ error: 'Lien d’appairage invalide ou expiré' });
+  }
+  const token = req.get('x-device-token') || req.query.token;
+  let device = token ? verifyToken(token) : null;
+  let deviceToken = token;
+  const previousRoom = device ? roomIdFor(device.id) : null;
+
+  if (device) {
+    device = setRoom(device.id, invite.roomId);
+  } else {
+    const created = createDevice((req.body || {}).name, {
+      roomId: invite.roomId,
+      local: isLoopback(req),
+    });
+    device = created.device;
+    deviceToken = created.token;
+  }
+
+  if (previousRoom && previousRoom !== invite.roomId) {
+    clearHistory(device.id);
+    clearClipboard(device.id);
+    broadcast(
+      'history',
+      { roomId: previousRoom },
+      { roomId: previousRoom },
+    );
+    broadcast(
+      'devices',
+      { roomId: previousRoom, devices: listRoomMembers(previousRoom) },
+      { roomId: previousRoom },
+    );
+  }
+  broadcast(
+    'devices',
+    { roomId: invite.roomId, devices: listRoomMembers(invite.roomId) },
+    { roomId: invite.roomId },
+  );
+  return res.json({ ...device, token: deviceToken });
+});
+
+app.post('/api/room/leave', auth, (req, res) => {
+  if (req.device.host) {
+    return res.status(400).json({ error: 'Action réservée à un appareil' });
+  }
+  const previousRoom = req.roomId;
+  const device = leaveRoom(req.device.id);
+  clearHistory(req.device.id);
+  if (previousRoom && previousRoom !== req.device.id) {
+    broadcast(
+      'history',
+      { roomId: previousRoom },
+      { roomId: previousRoom },
+    );
+    broadcast(
+      'devices',
+      { roomId: previousRoom, devices: listRoomMembers(previousRoom) },
+      { roomId: previousRoom },
+    );
+  }
+  broadcast(
+    'devices',
+    { roomId: device.roomId, devices: listRoomMembers(device.roomId) },
+    { roomId: device.roomId },
+  );
+  return res.json({ ok: true, device });
 });
 
 app.get('/api/me', auth, (req, res) => res.json(req.device));
@@ -318,45 +517,61 @@ app.post('/api/logout', auth, (req, res) => {
   if (req.device.host) {
     return res.status(400).json({ error: 'Action réservée à un téléphone' });
   }
+  const roomId = req.roomId;
   revokeDevice(req.device.id);
   clearHistory(req.device.id);
   clearClipboard(req.device.id);
   closeDeviceSockets(req.device.id);
-  broadcast('devices', { devices: listDevices() });
+  if (roomId) {
+    broadcast('history', { roomId }, { roomId });
+    broadcast('devices', { roomId, devices: listRoomMembers(roomId) }, { roomId });
+  } else {
+    broadcast('devices', { devices: listDevices() });
+  }
   return res.json({ ok: true });
 });
 
 app.get('/api/devices', auth, (req, res) => {
   if (req.device.host) return res.json(listDevices());
-  const self = getDevice(req.device.id);
-  return res.json(self ? [self] : []);
+  return res.json(listRoomMembers(req.roomId));
 });
 
 app.delete('/api/devices/:id', hostOnly, (req, res) => {
+  const roomId = roomIdFor(req.params.id);
   const ok = revokeDevice(req.params.id);
   clearHistory(req.params.id);
   clearClipboard(req.params.id);
   closeDeviceSockets(req.params.id);
-  broadcast('devices', { devices: listDevices() });
+  if (roomId) {
+    broadcast('history', { roomId }, { roomId });
+    broadcast('devices', { roomId, devices: listRoomMembers(roomId) }, { roomId });
+  } else {
+    broadcast('devices', { devices: listDevices() });
+  }
   res.json({ ok });
 });
 
 app.get('/api/history', auth, (req, res) => res.json(listHistory(200, req.sessionId)));
 
-app.get('/api/clipboard', auth, (req, res) => res.json(getClipboard(req.sessionId)));
+app.get('/api/clipboard', auth, (req, res) => res.json(getClipboard(req.roomId)));
 
 app.post('/api/clipboard', auth, (req, res) => {
-  if (!req.sessionId) {
-    return res.status(400).json({ error: 'Sélectionnez d’abord un téléphone' });
+  if (!req.roomId) {
+    return res.status(400).json({ error: 'Sélectionnez d’abord un appareil' });
   }
-  const state = setClipboard(req.sessionId, (req.body || {}).text, req.device.name);
-  broadcast('clipboard', { sessionId: req.sessionId, ...state }, { sessionId: req.sessionId });
+  const state = setClipboard(req.roomId, (req.body || {}).text, req.device.name);
+  broadcast(
+    'clipboard',
+    { roomId: req.roomId, sessionId: req.sessionId, ...state },
+    { roomId: req.roomId },
+  );
   return res.json(state);
 });
 
 app.post('/api/upload/init', auth, (req, res) => {
-  const { name, size, relativePath, direction } = req.body || {};
-  const requested = direction === 'toPhone' ? 'toPhone' : 'toPC';
+  const { name, size, relativePath, direction, targetId } = req.body || {};
+  const requested =
+    direction === 'toPeer' ? 'toPeer' : direction === 'toPhone' ? 'toPhone' : 'toPC';
 
   let meta;
   if (req.device.host) {
@@ -374,6 +589,24 @@ app.post('/api/upload/init', auth, (req, res) => {
       sessionId: req.sessionId,
       targetDeviceId: req.sessionId,
       targetName: target ? target.name : null,
+      roomId: req.roomId,
+    };
+  } else if (requested === 'toPeer') {
+    const target = getDevice(targetId);
+    if (!target) {
+      return res.status(400).json({ error: 'Appareil cible introuvable' });
+    }
+    if (!sameRoom(req.device.id, target.id)) {
+      return res.status(403).json({ error: 'Cet appareil n’est pas connecté à la session' });
+    }
+    meta = {
+      direction: 'toPC',
+      deviceId: req.device.id,
+      deviceName: req.device.name,
+      sessionId: target.id,
+      targetDeviceId: target.id,
+      targetName: target.name,
+      roomId: req.roomId,
     };
   } else {
     if (requested !== 'toPC') {
@@ -386,6 +619,7 @@ app.post('/api/upload/init', auth, (req, res) => {
       sessionId: req.device.id,
       targetDeviceId: 'host',
       targetName: 'Cet ordinateur',
+      roomId: req.roomId,
     };
   }
 
@@ -400,7 +634,7 @@ app.put(
   async (req, res) => {
     const status = uploadStatus(req.params.id);
     if (!status) return res.status(404).json({ error: 'Transfert inconnu' });
-    if (req.sessionId && status.sessionId !== req.sessionId) {
+    if (!ownsUpload(req, status)) {
       return res.status(403).json({ error: 'Transfert d’une autre session' });
     }
     try {
@@ -415,7 +649,7 @@ app.put(
 app.get('/api/upload/:id', auth, (req, res) => {
   const status = uploadStatus(req.params.id);
   if (!status) return res.status(404).json({ error: 'Transfert inconnu' });
-  if (req.sessionId && status.sessionId !== req.sessionId) {
+  if (!ownsUpload(req, status)) {
     return res.status(403).json({ error: 'Transfert d’une autre session' });
   }
   return res.json(status);
@@ -424,6 +658,7 @@ app.get('/api/upload/:id', auth, (req, res) => {
 app.delete('/api/upload/:id', auth, (req, res) => {
   const ok = cancelUpload(req.params.id, {
     sessionId: req.device.id,
+    deviceId: req.device.id,
     host: req.device.host,
   });
   res.json({ ok });
@@ -432,13 +667,19 @@ app.delete('/api/upload/:id', auth, (req, res) => {
 app.post('/api/upload/:id/complete', auth, async (req, res) => {
   const status = uploadStatus(req.params.id);
   if (!status) return res.status(404).json({ error: 'Transfert inconnu' });
-  if (req.sessionId && status.sessionId !== req.sessionId) {
+  if (!ownsUpload(req, status)) {
     return res.status(403).json({ error: 'Transfert d’une autre session' });
   }
   try {
     const result = await completeUpload(req.params.id);
-    broadcast('history', { sessionId: result.sessionId }, { sessionId: result.sessionId });
-    broadcast('outbox', { sessionId: result.sessionId }, { sessionId: result.sessionId });
+    if (result.roomId) {
+      broadcast('history', { roomId: result.roomId }, { roomId: result.roomId });
+    } else {
+      broadcast('history', { sessionId: result.sessionId }, { sessionId: result.sessionId });
+    }
+    if (result.direction === 'toPhone') {
+      broadcast('outbox', { sessionId: result.sessionId }, { sessionId: result.sessionId });
+    }
     broadcast('inbox', { sessionId: result.sessionId }, { sessionId: result.sessionId });
     res.json(result);
   } catch (error) {
@@ -470,9 +711,10 @@ app.get('/api/inbox/:id/download', auth, (req, res) => {
 });
 
 app.delete('/api/inbox/:id', auth, (req, res) => {
-  if (!req.device.host) return res.status(403).json({ error: 'Réservé à l’ordinateur' });
-  const ok = deleteInboxItem(req.params.id, req.sessionId);
-  broadcast('inbox', { sessionId: req.sessionId }, { sessionId: req.sessionId });
+  const targetId = req.device.host ? req.sessionId : req.device.id;
+  if (!targetId) return res.status(400).json({ error: 'Sélectionnez un appareil' });
+  const ok = deleteInboxItem(req.params.id, targetId);
+  broadcast('inbox', { sessionId: targetId }, { sessionId: targetId });
   return res.json({ ok });
 });
 
@@ -488,6 +730,9 @@ function broadcast(event, data, options = {}) {
   const message = JSON.stringify({ event, data });
   for (const client of wss.clients) {
     if (client.readyState !== 1) continue;
+    if (options.roomId && !client.isHost && client.roomId !== options.roomId) {
+      continue;
+    }
     if (options.sessionId && !client.isHost && client.sessionId !== options.sessionId) {
       continue;
     }
@@ -509,17 +754,18 @@ function closeDeviceSockets(id) {
 
 wss.on('connection', (socket, req) => {
   const url = new URL(req.url, 'http://localhost');
-  const token = url.searchParams.get('token');
   const hostToken = url.searchParams.get('host') || req.headers['x-host-token'] || '';
   const loopback = isLoopback(req);
-  const host = loopback || matchesHostToken(hostToken);
-  const device = host ? null : verifyToken(token);
+  const token = url.searchParams.get('token');
+  const device = token ? verifyToken(token) : null;
+  const host = !device && (loopback || matchesHostToken(hostToken));
   if (!host && !device) {
     socket.close(4001, 'unauthorized');
     return;
   }
   socket.isHost = host;
   socket.sessionId = device ? device.id : null;
+  socket.roomId = device ? roomIdFor(device.id) : null;
   socket.send(JSON.stringify({ event: 'hello', data: { ok: true } }));
 });
 

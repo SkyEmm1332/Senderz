@@ -5,6 +5,23 @@ import { readJson, writeJson } from './store.js';
 let devices = readJson(DEVICES_FILE, []);
 if (!Array.isArray(devices)) devices = [];
 
+let normalized = false;
+for (const device of devices) {
+  if (!Object.prototype.hasOwnProperty.call(device, 'roomId')) {
+    device.roomId = device.id;
+    normalized = true;
+  }
+  if (typeof device.local !== 'boolean') {
+    device.local = false;
+    normalized = true;
+  }
+  if (typeof device.legacy !== 'boolean') {
+    device.legacy = false;
+    normalized = true;
+  }
+}
+if (normalized) writeJson(DEVICES_FILE, devices);
+
 function hash(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
@@ -15,7 +32,14 @@ function publicDevice(device) {
     name: device.name,
     createdAt: device.createdAt,
     lastSeen: device.lastSeen,
+    roomId: device.roomId || null,
+    local: Boolean(device.local),
+    legacy: Boolean(device.legacy),
   };
+}
+
+function rawDevice(id) {
+  return devices.find((item) => item.id === id) || null;
 }
 
 export function listDevices() {
@@ -23,16 +47,21 @@ export function listDevices() {
 }
 
 export function getDevice(id) {
-  const device = devices.find((item) => item.id === id);
+  const device = rawDevice(id);
   return device ? publicDevice(device) : null;
 }
 
-export function createDevice(name) {
+export function createDevice(name, options = {}) {
   const token = crypto.randomBytes(32).toString('hex');
+  const id = crypto.randomUUID();
+  const hasRoomOption = Object.prototype.hasOwnProperty.call(options, 'roomId');
   const device = {
-    id: crypto.randomUUID(),
+    id,
     name: (name || 'Téléphone').toString().slice(0, 60),
     tokenHash: hash(token),
+    roomId: hasRoomOption ? options.roomId || null : id,
+    local: Boolean(options.local),
+    legacy: Boolean(options.legacy),
     createdAt: new Date().toISOString(),
     lastSeen: new Date().toISOString(),
   };
@@ -47,6 +76,42 @@ export function verifyToken(token) {
   const device = devices.find((item) => item.tokenHash === tokenHash);
   if (!device) return null;
   device.lastSeen = new Date().toISOString();
+  writeJson(DEVICES_FILE, devices);
+  return publicDevice(device);
+}
+
+export function roomIdFor(id) {
+  const device = rawDevice(id);
+  if (!device) return null;
+  return device.roomId || device.id;
+}
+
+export function sameRoom(leftId, rightId) {
+  if (!leftId || !rightId) return false;
+  const left = roomIdFor(leftId);
+  const right = roomIdFor(rightId);
+  return Boolean(left && right && left === right);
+}
+
+export function listRoomMembers(roomId) {
+  if (!roomId) return [];
+  return devices
+    .filter((device) => (device.roomId || device.id) === roomId)
+    .map(publicDevice);
+}
+
+export function setRoom(id, roomId) {
+  const device = rawDevice(id);
+  if (!device) return null;
+  device.roomId = roomId || id;
+  writeJson(DEVICES_FILE, devices);
+  return publicDevice(device);
+}
+
+export function leaveRoom(id) {
+  const device = rawDevice(id);
+  if (!device) return null;
+  device.roomId = device.id;
   writeJson(DEVICES_FILE, devices);
   return publicDevice(device);
 }
