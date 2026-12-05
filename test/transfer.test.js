@@ -43,6 +43,24 @@ test('appairage puis transfert téléphone vers PC', async (t) => {
   const session = await json('/api/session');
   assert.equal(session.data.role, 'host');
 
+  const info = await json('/api/info');
+  assert.equal(info.data.localAutoSave, true);
+
+  const remoteSession = await json('/api/session', {
+    headers: { 'x-forwarded-for': '203.0.113.10' },
+  });
+  assert.equal(remoteSession.data.role, null);
+
+  const remoteHost = await json('/api/info', {
+    headers: {
+      'x-forwarded-for': '203.0.113.10',
+      'x-host-token': 'senderz-test-host-key',
+    },
+  });
+  assert.equal(remoteHost.response.status, 200);
+  assert.equal(remoteHost.data.localAutoSave, false);
+  assert.equal(remoteHost.data.hostToken, undefined);
+
   const invite = await json('/api/invite', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

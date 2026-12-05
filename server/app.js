@@ -91,11 +91,13 @@ export function createApp() {
   });
 
   app.get('/api/info', requireHost, (req, res) => {
+    const local = isLoopback(req);
     res.json({
       name: 'Senderz',
       inboxDir: INBOX_DIR,
       urls: lanUrls(),
-      hostToken: isLoopback(req) ? HOST_TOKEN : undefined,
+      localAutoSave: local,
+      hostToken: local ? HOST_TOKEN : undefined,
     });
   });
 

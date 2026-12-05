@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: senderz
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: SENDERZ_HOST_KEY
+        sync: false
+      - key: SENDERZ_INBOX
+        value: /tmp/PhoneDrop
+      - key: NODE_ENV
+        value: production

@@ -1,8 +1,8 @@
 # Senderz
 
-Senderz est une petite application locale de transfert de fichiers entre un ordinateur et un téléphone. Le serveur tourne sur l’ordinateur, donc les fichiers reçus sont écrits directement dans `Téléchargements\PhoneDrop`, sans autorisation navigateur ni bouton « Télécharger ».
+Senderz transfère des fichiers entre un ordinateur et un téléphone. Il peut tourner localement sur le PC ou sur Render pour permettre au téléphone d’y accéder hors du réseau local. Dans le mode Render, le PC autorise une fois un dossier `PhoneDrop` : les fichiers relayés par le serveur sont ensuite écrits automatiquement dans ce dossier.
 
-## Utilisation
+## Utilisation locale
 
 ```powershell
 npm install
@@ -23,7 +23,7 @@ Le terminal affiche aussi les adresses réseau à utiliser depuis le téléphone
 - Transfert PC → téléphone.
 - Envoi vers tous les appareils ou vers un appareil précis.
 - Mise à jour en direct via Server-Sent Events.
-- Aucune permission de dossier demandée au navigateur.
+- Mode Render : le PC autorise `PhoneDrop` via Chrome ou Edge, puis les fichiers sont enregistrés automatiquement.
 - Protection contre les chemins `../` et les noms de fichiers dangereux.
 
 ## Configuration
@@ -32,25 +32,39 @@ Les variables sont lues dans l’environnement du processus :
 
 | Variable | Défaut | Rôle |
 | --- | --- | --- |
-| `SENDERZ_PORT` | `4790` | Port HTTP |
+| `SENDERZ_PORT` | `4790` ou `PORT` | Port HTTP |
 | `SENDERZ_HOST` | `0.0.0.0` | Interface d’écoute |
 | `SENDERZ_DATA` | `./data` | Appareils, index et fichiers temporaires |
-| `SENDERZ_INBOX` | `~/Downloads/PhoneDrop` | Dossier de réception sur le PC |
+| `SENDERZ_INBOX` | `~/Downloads/PhoneDrop` | Dossier de réception côté serveur |
 | `SENDERZ_HOST_KEY` | généré dans `data/host-token` | Accès hôte distant |
 | `SENDERZ_PUBLIC_URL` | — | URL publique derrière un tunnel |
 | `SENDERZ_MAX_FILE_SIZE` | `20 Go` | Taille maximale d’un fichier |
 
 `.env` n’est pas chargé automatiquement. Définis les variables dans le terminal ou dans le service qui démarre Senderz.
 
-## Accès hors du réseau local
+## Déploiement Render
 
-Le serveur doit rester joignable par le téléphone. Pour un accès distant, expose le port local avec un tunnel, par exemple :
+Le dépôt contient `Dockerfile` et `render.yaml`.
+
+1. Dans Render, ajoute la variable `SENDERZ_HOST_KEY` avec une valeur longue et aléatoire.
+2. Laisse Render fournir `PORT` et garde `SENDERZ_INBOX=/tmp/PhoneDrop`.
+3. Sur le PC, ouvre l’URL Render avec `?host=TA_CLE` une première fois :
+   `https://ton-service.onrender.com/?host=TA_CLE`
+   La clé est mémorisée et retirée de l’URL. Une connexion manuelle est aussi disponible sous « Je suis sur l’ordinateur ».
+4. Clique sur **Autoriser PhoneDrop**, choisis `Téléchargements` (ou un autre emplacement), et accepte l’écriture. Senderz crée le sous-dossier `PhoneDrop`.
+5. Laisse la page PC ouverte : chaque fichier reçu est téléchargé depuis Render puis écrit dans le dossier autorisé.
+
+Le disque Render est éphémère : les appareils appairés et les fichiers en attente sont perdus au redémarrage du service. Les copies déjà écrites sur le PC restent intactes. Le sélecteur de dossier fonctionne sur Chrome et Edge de bureau ; la page doit être servie en HTTPS, ce qui est le cas sur Render.
+
+## Accès local hors du réseau
+
+Pour éviter Render, expose le serveur local avec un tunnel :
 
 ```powershell
 cloudflared tunnel --url http://localhost:4790
 ```
 
-Renseigne l’URL du tunnel dans le champ « Adresse publique » de l’interface hôte, puis régénère le lien. Un site hébergé sur Render ne peut pas écrire dans le dossier `Téléchargements` d’un PC distant.
+Renseigne l’URL du tunnel dans le champ « Adresse publique » de l’interface hôte, puis régénère le lien.
 
 ## Tests
 
@@ -63,6 +77,8 @@ Les tests couvrent l’appairage, l’écriture téléphone → PC, le télécha
 ## Structure
 
 ```text
+Dockerfile      Image Render
+render.yaml     Configuration du service Render
 server/
   index.js      Démarrage du serveur
   app.js        Routes HTTP et API

@@ -55,6 +55,17 @@
               <button class="primary" type="submit">Se connecter</button>
               <p class="error hidden" id="pairError"></p>
             </form>
+            <details class="host-access">
+              <summary>Je suis sur l’ordinateur</summary>
+              <form id="hostLoginForm" class="stack">
+                <label class="field">
+                  <span>Clé d’accès hôte</span>
+                  <input id="hostKeyInput" type="password" autocomplete="current-password" placeholder="Clé SENDERZ_HOST_KEY" />
+                </label>
+                <button class="ghost" type="submit">Ouvrir l’interface PC</button>
+                <p class="error hidden" id="hostLoginError"></p>
+              </form>
+            </details>
           </div>
         </section>
 
@@ -70,6 +81,13 @@
                   <span class="pill" id="inboxBadge">PhoneDrop</span>
                 </div>
                 <p class="muted small" id="inboxPath"></p>
+                <div class="receive-setup hidden" id="receiveSetup">
+                  <div>
+                    <strong>Enregistrer sur ce PC</strong>
+                    <p class="muted small" id="receiveSetupText"></p>
+                  </div>
+                  <button class="primary" id="chooseFolderBtn" type="button">Autoriser PhoneDrop</button>
+                </div>
                 <ul class="file-list" id="receivedList"></ul>
                 <p class="empty hidden" id="receivedEmpty">
                   Aucun fichier reçu. Envoie un fichier depuis un téléphone connecté.
@@ -193,5 +211,20 @@
     </div>
 
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+    <dialog class="auth-dialog" id="inboxAuthDialog">
+      <div class="dialog-body">
+        <p class="eyebrow">Réception</p>
+        <h2>Autoriser le dossier PhoneDrop</h2>
+        <p class="muted">
+          Un téléphone vient d’être connecté. Choisis le dossier Téléchargements sur ce PC :
+          Senderz y créera `PhoneDrop` et y enregistrera automatiquement les fichiers reçus.
+        </p>
+        <div class="dialog-actions">
+          <button class="primary" id="dialogChooseFolder" type="button">Autoriser PhoneDrop</button>
+          <button class="ghost" id="dialogLater" type="button">Plus tard</button>
+        </div>
+      </div>
+    </dialog>
   </body>
 </html>

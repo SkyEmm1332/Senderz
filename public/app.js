@@ -1,5 +1,8 @@
 const TOKEN_KEY = 'senderz.deviceToken';
 const HOST_KEY = 'senderz.hostToken';
+const SAVED_KEY = 'senderz.savedFileIds';
+const INBOX_DB = 'senderz.inbox';
+const INBOX_STORE = 'handles';
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -10,9 +13,19 @@ let me = null;
 let files = [];
 let devices = [];
 let invite = null;
+let info = null;
 let events = null;
 let toastTimer = null;
 let uploading = false;
+let localAutoSave = false;
+let inboxHandle = null;
+let inboxPermission = 'unknown';
+let inboxReady = false;
+let savingFiles = false;
+let devicesLoaded = false;
+let previousDeviceCount = 0;
+let persistChain = Promise.resolve();
+let savedIds = loadSavedIds();
 
 const initialUrl = new URL(location.href);
 const pendingPair = initialUrl.searchParams.get('pair') || '';
@@ -55,6 +68,268 @@ async function api(path, options = {}) {
     throw error;
   }
   return data;
+}
+
+function loadSavedIds() {
+  try {
+    const value = JSON.parse(localStorage.getItem(SAVED_KEY) || '[]');
+    return new Set(Array.isArray(value) ? value : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function rememberSavedIds() {
+  localStorage.setItem(SAVED_KEY, JSON.stringify([...savedIds].slice(-2000)));
+}
+
+function folderApiSupported() {
+  return Boolean(window.isSecureContext && typeof window.showDirectoryPicker === 'function');
+}
+
+function openInboxDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(INBOX_DB, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(INBOX_STORE)) {
+        request.result.createObjectStore(INBOX_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function getStoredInboxHandle() {
+  const db = await openInboxDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(INBOX_STORE, 'readonly');
+      const request = transaction.objectStore(INBOX_STORE).get('inbox');
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function storeInboxHandle(handle) {
+  const db = await openInboxDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction(INBOX_STORE, 'readwrite');
+      transaction.objectStore(INBOX_STORE).put(handle, 'inbox');
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function inboxPermissionState(handle) {
+  if (!handle || typeof handle.queryPermission !== 'function') return 'granted';
+  return handle.queryPermission({ mode: 'readwrite' });
+}
+
+function updateInboxUi() {
+  const setup = $('#receiveSetup');
+  if (!setup) return;
+  const path = $('#inboxPath');
+  const text = $('#receiveSetupText');
+  const button = $('#chooseFolderBtn');
+  const badge = $('#inboxBadge');
+
+  if (localAutoSave) {
+    setup.classList.add('hidden');
+    path.classList.remove('hidden');
+    path.textContent = `Enregistrement automatique dans ${info ? info.inboxDir : 'PhoneDrop'}.`;
+    badge.textContent = 'PhoneDrop';
+    return;
+  }
+
+  path.classList.add('hidden');
+  setup.classList.remove('hidden');
+
+  if (!folderApiSupported()) {
+    button.classList.add('hidden');
+    text.textContent =
+      'Ouvre cette page dans Chrome ou Edge sur le PC pour autoriser l’écriture dans un dossier local.';
+    badge.textContent = 'Non disponible';
+    return;
+  }
+
+  button.classList.remove('hidden');
+  if (inboxHandle && inboxReady) {
+    button.textContent = 'Changer de dossier';
+    text.textContent =
+      'Le dossier PhoneDrop est autorisé. Les fichiers reçus depuis le téléphone y seront enregistrés automatiquement.';
+    badge.textContent = 'PhoneDrop';
+    return;
+  }
+  if (inboxHandle && inboxPermission === 'prompt') {
+    button.textContent = 'Réautoriser PhoneDrop';
+    text.textContent =
+      'Le dossier PhoneDrop existe déjà. Clique pour réautoriser son écriture après le redémarrage du navigateur.';
+    badge.textContent = 'À autoriser';
+    return;
+  }
+  button.textContent = 'Autoriser PhoneDrop';
+  text.textContent =
+    'Choisis le dossier Téléchargements, ou un autre emplacement. Senderz y créera le dossier PhoneDrop.';
+  badge.textContent = 'À autoriser';
+}
+
+async function createUniqueLocalFile(name) {
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : '';
+  let candidate = name;
+  for (let index = 1; index < 1000; index += 1) {
+    try {
+      await inboxHandle.getFileHandle(candidate);
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error;
+      return {
+        name: candidate,
+        handle: await inboxHandle.getFileHandle(candidate, { create: true }),
+      };
+    }
+    candidate = `${base} (${index})${extension}`;
+  }
+  throw new Error('Impossible de trouver un nom de fichier disponible.');
+}
+
+async function persistReceivedFiles() {
+  if (role !== 'host' || localAutoSave || !inboxHandle || !inboxReady || savingFiles) return;
+  inboxPermission = await inboxPermissionState(inboxHandle);
+  if (inboxPermission !== 'granted') {
+    inboxReady = false;
+    updateInboxUi();
+    return;
+  }
+
+  const pending = files.filter((file) => file.direction === 'toPc' && !savedIds.has(file.id));
+  if (!pending.length) return;
+
+  savingFiles = true;
+  let saved = 0;
+  let failed = 0;
+  try {
+    for (const file of pending) {
+      try {
+        const response = await fetch(`/api/files/${encodeURIComponent(file.id)}/download`, {
+          headers: authHeaders(),
+        });
+        if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
+        const blob = await response.blob();
+        const local = await createUniqueLocalFile(file.name);
+        const writable = await local.handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        savedIds.add(file.id);
+        rememberSavedIds();
+        saved += 1;
+      } catch (error) {
+        failed += 1;
+        console.error(error);
+      }
+    }
+    renderReceived();
+    if (saved) showToast(`${saved} fichier(s) enregistré(s) dans PhoneDrop.`);
+    if (failed) {
+      showToast(`${failed} fichier(s) n’ont pas pu être enregistrés sur ce PC.`, 'bad');
+    }
+  } finally {
+    savingFiles = false;
+  }
+}
+
+function queuePersistReceived() {
+  persistChain = persistChain
+    .then(() => persistReceivedFiles())
+    .catch((error) => console.error(error));
+}
+
+function openInboxAuthDialog() {
+  const dialog = $('#inboxAuthDialog');
+  if (!dialog || dialog.open || !folderApiSupported()) return;
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+function closeInboxAuthDialog() {
+  const dialog = $('#inboxAuthDialog');
+  if (!dialog) return;
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+async function restoreInboxFolder() {
+  if (!folderApiSupported()) {
+    updateInboxUi();
+    return;
+  }
+  try {
+    inboxHandle = await getStoredInboxHandle();
+    if (inboxHandle) {
+      inboxPermission = await inboxPermissionState(inboxHandle);
+      inboxReady = inboxPermission === 'granted';
+    }
+  } catch (error) {
+    console.error(error);
+    inboxHandle = null;
+    inboxReady = false;
+  }
+  updateInboxUi();
+}
+
+async function chooseInboxFolder() {
+  if (!folderApiSupported()) {
+    showToast('Utilise Chrome ou Edge sur le PC pour choisir un dossier.', 'bad');
+    return;
+  }
+
+  try {
+    if (inboxHandle && inboxPermission === 'prompt') {
+      const permission = await inboxHandle.requestPermission({ mode: 'readwrite' });
+      inboxPermission = permission;
+      inboxReady = permission === 'granted';
+      updateInboxUi();
+      if (inboxReady) {
+        closeInboxAuthDialog();
+        renderReceived();
+        await persistReceivedFiles();
+      } else {
+        showToast('L’autorisation du dossier a été refusée.', 'bad');
+      }
+      return;
+    }
+
+    const parent = await window.showDirectoryPicker({
+      id: 'senderz-parent',
+      mode: 'readwrite',
+      startIn: 'downloads',
+    });
+    const folder =
+      parent.name.toLowerCase() === 'phonedrop'
+        ? parent
+        : await parent.getDirectoryHandle('PhoneDrop', { create: true });
+    inboxHandle = folder;
+    inboxPermission = 'granted';
+    inboxReady = true;
+    savedIds = new Set();
+    rememberSavedIds();
+    await storeInboxHandle(folder).catch((error) => console.error(error));
+    updateInboxUi();
+    closeInboxAuthDialog();
+    renderReceived();
+    showToast('Dossier PhoneDrop autorisé sur ce PC.');
+    await persistReceivedFiles();
+  } catch (error) {
+    if (error.name !== 'AbortError') showToast(error.message, 'bad');
+  }
 }
 
 function setStatus(state, text) {
@@ -188,6 +463,7 @@ async function init() {
     if (role === 'host') {
       showHostView();
       setStatus('online', 'Serveur connecté');
+      await restoreInboxFolder();
       await loadHost();
       connectEvents();
       return;
@@ -223,17 +499,20 @@ async function init() {
 }
 
 async function loadHost() {
-  const [info, devicesData, filesData] = await Promise.all([
+  const [infoData, devicesData, filesData] = await Promise.all([
     api('/api/info'),
     api('/api/devices'),
     api('/api/files'),
   ]);
-  $('#inboxPath').textContent = info.inboxDir;
+  info = infoData;
+  localAutoSave = Boolean(info.localAutoSave);
   devices = devicesData.devices;
   files = filesData.files;
   renderTargets();
   renderReceived();
   renderDevices();
+  updateInboxUi();
+  queuePersistReceived();
   await loadInvite();
 }
 
@@ -248,6 +527,8 @@ async function refreshData() {
     renderTargets();
     renderReceived();
     renderDevices();
+    updateInboxUi();
+    queuePersistReceived();
     return;
   }
   if (role === 'device') {
@@ -326,7 +607,9 @@ function renderReceived() {
 
     const badge = document.createElement('span');
     badge.className = 'pill';
-    badge.textContent = 'Enregistré';
+    const saved = localAutoSave || savedIds.has(file.id);
+    badge.textContent = saved ? 'Enregistré' : 'En attente';
+    badge.classList.toggle('pending', !saved);
 
     item.append(main, badge);
     list.append(item);
@@ -398,6 +681,20 @@ function renderDevices() {
 
     item.append(main, button);
     list.append(item);
+  }
+
+  if (!devicesLoaded) {
+    devicesLoaded = true;
+    previousDeviceCount = devices.length;
+  } else {
+    if (devices.length > previousDeviceCount && !localAutoSave && !inboxReady) {
+      showToast(
+        'Téléphone connecté. Autorise le dossier PhoneDrop pour enregistrer ses fichiers.',
+        'bad',
+      );
+      openInboxAuthDialog();
+    }
+    previousDeviceCount = devices.length;
   }
 }
 
@@ -531,6 +828,41 @@ function bindUi() {
       showPairView(error.message);
     }
   });
+
+  $('#hostLoginForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const key = $('#hostKeyInput').value.trim();
+    const error = $('#hostLoginError');
+    if (!key) {
+      error.textContent = 'Saisis la clé d’accès hôte.';
+      error.classList.remove('hidden');
+      return;
+    }
+    const previous = hostToken;
+    hostToken = key;
+    try {
+      const session = await api('/api/session');
+      if (session.role !== 'host') throw new Error('Cette clé ne donne pas accès à l’interface PC.');
+      localStorage.setItem(HOST_KEY, key);
+      location.reload();
+    } catch (loginError) {
+      hostToken = previous;
+      if (previous) localStorage.setItem(HOST_KEY, previous);
+      else localStorage.removeItem(HOST_KEY);
+      error.textContent = loginError.message;
+      error.classList.remove('hidden');
+    }
+  });
+
+  $('#hostKeyInput').addEventListener('input', () => $('#hostLoginError').classList.add('hidden'));
+
+  $('#chooseFolderBtn').addEventListener('click', chooseInboxFolder);
+
+  $('#dialogChooseFolder').addEventListener('click', () => {
+    closeInboxAuthDialog();
+    chooseInboxFolder();
+  });
+  $('#dialogLater').addEventListener('click', closeInboxAuthDialog);
 
   $('#forgetBtn').addEventListener('click', () => {
     localStorage.removeItem(TOKEN_KEY);
