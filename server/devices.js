@@ -9,6 +9,13 @@ function hash(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
+const CLIENT_ID = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+function cleanClientId(value) {
+  const id = String(value || '').trim().toLowerCase();
+  return CLIENT_ID.test(id) ? id : null;
+}
+
 function publicDevice(device) {
   return {
     id: device.id,
@@ -27,24 +34,52 @@ export function getDevice(id) {
   return device ? publicDevice(device) : null;
 }
 
-export function createDevice(name) {
+export function createDevice(name, clientId) {
   const token = crypto.randomBytes(32).toString('hex');
+  const now = new Date().toISOString();
+  const cleanId = cleanClientId(clientId);
+
+  if (cleanId) {
+    const existing =
+      devices.find((item) => item.clientId === cleanId) ||
+      devices.find((item) => item.id === cleanId && !item.clientId);
+    if (existing) {
+      existing.clientId = cleanId;
+      existing.name = (name || existing.name || 'Téléphone').toString().slice(0, 60);
+      existing.tokenHash = hash(token);
+      existing.lastSeen = now;
+      writeJson(DEVICES_FILE, devices);
+      return { device: publicDevice(existing), token };
+    }
+  }
+
+  const id = cleanId && !devices.some((item) => item.id === cleanId) ? cleanId : crypto.randomUUID();
   const device = {
-    id: crypto.randomUUID(),
+    id,
+    clientId: cleanId,
     name: (name || 'Téléphone').toString().slice(0, 60),
     tokenHash: hash(token),
-    createdAt: new Date().toISOString(),
-    lastSeen: new Date().toISOString(),
+    createdAt: now,
+    lastSeen: now,
   };
   devices.push(device);
   writeJson(DEVICES_FILE, devices);
   return { device: publicDevice(device), token };
 }
 
+export function disableDevice(id) {
+  const device = devices.find((item) => item.id === id);
+  if (!device) return false;
+  device.tokenHash = null;
+  device.lastSeen = new Date().toISOString();
+  writeJson(DEVICES_FILE, devices);
+  return true;
+}
+
 export function verifyToken(token) {
   if (!token) return null;
   const tokenHash = hash(token);
-  const device = devices.find((item) => item.tokenHash === tokenHash);
+  const device = devices.find((item) => item.tokenHash && item.tokenHash === tokenHash);
   if (!device) return null;
   device.lastSeen = new Date().toISOString();
   writeJson(DEVICES_FILE, devices);

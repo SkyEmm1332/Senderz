@@ -3,6 +3,9 @@ const HOST_TOKEN_KEY = 'phonebridge.hostToken';
 const RESUME_KEY = 'phonebridge.resume';
 const SESSION_KEY = 'phonebridge.session';
 const PUBLIC_BASE_KEY = 'phonebridge.publicBase';
+const CLIENT_ID_KEY = 'phonebridge.clientId';
+const DEVICE_ID_KEY = 'phonebridge.deviceId';
+const HISTORY_CACHE_PREFIX = 'phonebridge.history.';
 const HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 const $ = (selector) => document.querySelector(selector);
@@ -66,6 +69,50 @@ function clearToken() {
   setToken('');
 }
 
+function getClientId() {
+  let stored = '';
+  try {
+    stored = localStorage.getItem(CLIENT_ID_KEY) || localStorage.getItem(DEVICE_ID_KEY) || '';
+  } catch {
+    // ignore storage errors
+  }
+  if (/^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(stored)) {
+    try {
+      localStorage.setItem(CLIENT_ID_KEY, stored);
+    } catch {
+      // ignore
+    }
+    return stored;
+  }
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+  const id = [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
+  try {
+    localStorage.setItem(CLIENT_ID_KEY, id);
+  } catch {
+    // ignore
+  }
+  return id;
+}
+
+function rememberDevice(device) {
+  if (!device || !device.id) return;
+  try {
+    localStorage.setItem(DEVICE_ID_KEY, device.id);
+    if (!localStorage.getItem(CLIENT_ID_KEY)) {
+      localStorage.setItem(CLIENT_ID_KEY, device.id);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function handleAuthError(error) {
   if (!error || error.status !== 401) return false;
   if (hostToken) {
@@ -110,6 +157,40 @@ function fmtDate(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function historyCacheKey() {
+  const scope = isHost ? selectedSessionId || 'host' : (me && me.id) || 'device';
+  return `${HISTORY_CACHE_PREFIX}${scope}`;
+}
+
+function readHistoryCache(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    const items = raw ? JSON.parse(raw) : [];
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHistoryCache(key, items) {
+  try {
+    localStorage.setItem(key, JSON.stringify(items.slice(0, 200)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function mergeHistory(cached, remote) {
+  const merged = new Map();
+  for (const item of [...cached, ...remote]) {
+    if (!item || !item.id) continue;
+    merged.set(item.id, item);
+  }
+  return [...merged.values()]
+    .sort((left, right) => new Date(right.time) - new Date(left.time))
+    .slice(0, 200);
 }
 
 let toastTimer = null;
@@ -177,6 +258,7 @@ async function init() {
   if (token) {
     try {
       me = await api('/api/me');
+      rememberDevice(me);
       currentDirection = 'toPC';
       await enterApp();
       return;
@@ -197,10 +279,11 @@ async function pairWithToken(pairToken) {
   try {
     const device = await api('/api/pair', {
       method: 'POST',
-      body: JSON.stringify({ pairToken, name: guessName() }),
+      body: JSON.stringify({ pairToken, name: guessName(), clientId: getClientId() }),
     });
     setToken(device.token);
     me = device;
+    rememberDevice(device);
     const url = new URL(location.href);
     url.searchParams.delete('pair');
     history.replaceState({}, '', `${url.pathname}${url.search}`);
@@ -267,10 +350,11 @@ function bindPairForm() {
     try {
       const device = await api('/api/pair', {
         method: 'POST',
-        body: JSON.stringify({ pin, name }),
+        body: JSON.stringify({ pin, name, clientId: getClientId() }),
       });
       setToken(device.token);
       me = device;
+      rememberDevice(device);
       await enterApp();
     } catch (err) {
       error.textContent = err.message;
@@ -392,8 +476,14 @@ async function refreshScoped() {
 }
 
 async function loadHistory() {
+  const key = historyCacheKey();
+  const cached = readHistoryCache(key);
+  if (cached.length) renderHistory(cached);
   try {
-    renderHistory(await api('/api/history'));
+    const remote = await api('/api/history');
+    const merged = mergeHistory(cached, Array.isArray(remote) ? remote : []);
+    writeHistoryCache(key, merged);
+    renderHistory(merged);
   } catch (error) {
     handleAuthError(error);
   }
@@ -797,7 +887,7 @@ function bindDevices() {
 }
 
 async function disconnectDevice() {
-  if (!window.confirm('Se déconnecter ? Cet appareil devra être réappairé.')) return;
+  if (!window.confirm('Se déconnecter ? L’historique sera conservé lors du prochain appairage.')) return;
   try {
     await api('/api/logout', { method: 'POST' });
   } catch {
