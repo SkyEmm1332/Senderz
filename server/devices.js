@@ -30,6 +30,7 @@ function publicDevice(device) {
   return {
     id: device.id,
     name: device.name,
+    model: device.model || null,
     createdAt: device.createdAt,
     lastSeen: device.lastSeen,
     roomId: device.roomId || null,
@@ -58,6 +59,7 @@ export function createDevice(name, options = {}) {
   const device = {
     id,
     name: (name || 'Téléphone').toString().slice(0, 60),
+    model: (options.model || '').toString().slice(0, 40) || null,
     tokenHash: hash(token),
     roomId: hasRoomOption ? options.roomId || null : id,
     local: Boolean(options.local),
@@ -121,4 +123,24 @@ export function revokeDevice(id) {
   devices = devices.filter((device) => device.id !== id);
   if (devices.length !== before) writeJson(DEVICES_FILE, devices);
   return devices.length !== before;
+}
+
+export function renameDevice(id, name) {
+  const device = rawDevice(id);
+  if (!device) return null;
+  const value = String(name || '').trim().slice(0, 60);
+  if (!value) return null;
+  device.name = value;
+  writeJson(DEVICES_FILE, devices);
+  return publicDevice(device);
+}
+
+export function setDeviceModel(id, model) {
+  const device = rawDevice(id);
+  if (!device) return null;
+  const value = String(model || '').trim().slice(0, 40);
+  if (!value) return null;
+  device.model = value;
+  writeJson(DEVICES_FILE, devices);
+  return publicDevice(device);
 }

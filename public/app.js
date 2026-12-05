@@ -20,11 +20,14 @@ let isHost = HOSTNAMES.has(location.hostname) || Boolean(hostToken);
 let socket = null;
 let reconnectTimer = null;
 let hasShownPairingHint = false;
+let pairingTabAutoOpened = false;
 let selectedSessionId = localStorage.getItem(SESSION_KEY) || '';
 let activeBatch = null;
 let currentDirection = isHost ? 'toPhone' : 'toPC';
 let selectedTargetId = '';
 let roomMembers = [];
+let knownDevices = [];
+let detectedModel = '';
 let currentInvite = null;
 let creatingGuest = false;
 let inboxDirHandle = null;
@@ -32,6 +35,8 @@ let autoReceivePermission = 'none';
 let autoReceiveBusy = false;
 let autoReceivePending = false;
 let lastReceivePromptSignature = '';
+let inboxRequestSeq = 0;
+let devicesRequestSeq = 0;
 
 class UploadCanceled extends Error {}
 
@@ -108,9 +113,115 @@ function handleAuthError(error) {
 function guessName() {
   const ua = navigator.userAgent;
   if (/Android/i.test(ua)) return 'Téléphone Android';
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  if (/iPod/i.test(ua)) return 'iPod';
   if (/Windows|Macintosh|Linux|CrOS/i.test(ua)) return 'Ordinateur';
   return 'Appareil';
+}
+
+async function detectDeviceModel() {
+  const ua = navigator.userAgent;
+  let model = '';
+  try {
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      const data = await navigator.userAgentData.getHighEntropyValues(['model']);
+      if (data && data.model) model = data.model;
+    }
+  } catch {
+    // high entropy hints are optional
+  }
+  if (!model) {
+    const android = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?\)/i);
+    if (android && android[1] && android[1].trim().toLowerCase() !== 'wv') {
+      model = android[1].trim();
+    } else if (/iPhone/i.test(ua)) {
+      model = 'iPhone';
+    } else if (/iPad/i.test(ua)) {
+      model = 'iPad';
+    } else if (/iPod/i.test(ua)) {
+      model = 'iPod';
+    } else if (/Windows/i.test(ua)) {
+      model = 'PC Windows';
+    } else if (/Macintosh/i.test(ua)) {
+      model = 'Mac';
+    } else if (/Linux|CrOS/i.test(ua)) {
+      model = 'PC Linux';
+    }
+  }
+  detectedModel = String(model || guessName()).slice(0, 40);
+}
+
+function currentDeviceModel() {
+  return detectedModel || guessName();
+}
+
+function shortDeviceId(id) {
+  return String(id || '').replace(/-/g, '').slice(0, 4).toUpperCase();
+}
+
+function defaultDeviceName(name) {
+  return /^(Téléphone Android|iPhone|iPad|iPod|Ordinateur|Appareil|PC Windows|Mac|PC Linux)$/i.test(
+    String(name || '').trim(),
+  );
+}
+
+function deviceModelName(device) {
+  return String((device && (device.model || device.name)) || 'Appareil').trim();
+}
+
+function deviceDisplayName(device) {
+  if (!device) return 'Appareil';
+  const model = deviceModelName(device);
+  const name = String(device.name || '').trim();
+  const all = knownDevices.length ? knownDevices : [device];
+  const sameModel = all.filter(
+    (item) => deviceModelName(item).toLowerCase() === model.toLowerCase(),
+  );
+  if (sameModel.length > 1) {
+    const custom = name && !defaultDeviceName(name) && name.toLowerCase() !== model.toLowerCase();
+    const duplicateCustom =
+      custom &&
+      sameModel.some(
+        (item) =>
+          item.id !== device.id &&
+          String(item.name || '').trim().toLowerCase() === name.toLowerCase(),
+      );
+    if (custom && !duplicateCustom) return name;
+    return `${model} · ${shortDeviceId(device.id)}`;
+  }
+  return model;
+}
+
+function storedDeviceLabel(name, id) {
+  const known = knownDevices.find((device) => device.id === id);
+  if (known) return deviceDisplayName(known);
+  return String(name || 'Appareil').trim();
+}
+
+function updateSelfDeviceLabel() {
+  const label = $('#deviceLabel');
+  if (!label) return;
+  if (!me) {
+    label.textContent = '';
+  } else if (me.host) {
+    label.textContent = 'Ordinateur hôte';
+  } else {
+    label.textContent = deviceDisplayName(me);
+  }
+}
+
+async function syncOwnModel() {
+  if (!me || me.host || me.model || !detectedModel) return;
+  try {
+    const updated = await api(`/api/devices/${encodeURIComponent(me.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ model: detectedModel }),
+    });
+    me = { ...me, ...updated };
+  } catch {
+    // model is optional
+  }
 }
 
 function fmtSize(bytes) {
@@ -487,11 +598,15 @@ function activateTab(name) {
 
 function setupTabs() {
   for (const tab of $$('.tab')) {
-    tab.addEventListener('click', () => activateTab(tab.dataset.tab));
+    tab.addEventListener('click', () => {
+      pairingTabAutoOpened = false;
+      activateTab(tab.dataset.tab);
+    });
   }
 }
 
 async function init() {
+  await detectDeviceModel();
   setupTabs();
   bindPairForm();
   bindTransfers();
@@ -557,7 +672,7 @@ async function createGuest() {
   try {
     const device = await api('/api/guest', {
       method: 'POST',
-      body: JSON.stringify({ name: guessName() }),
+      body: JSON.stringify({ name: guessName(), model: currentDeviceModel() }),
     });
     setToken(device.token);
     me = device;
@@ -573,7 +688,7 @@ async function joinWithToken(joinToken) {
   try {
     const device = await api('/api/invite/join', {
       method: 'POST',
-      body: JSON.stringify({ token: joinToken, name: guessName() }),
+      body: JSON.stringify({ token: joinToken, name: guessName(), model: currentDeviceModel() }),
     });
     setToken(device.token);
     me = device;
@@ -604,7 +719,7 @@ async function pairWithToken(pairToken) {
   try {
     const device = await api('/api/pair', {
       method: 'POST',
-      body: JSON.stringify({ pairToken, name: guessName() }),
+      body: JSON.stringify({ pairToken, name: guessName(), model: currentDeviceModel() }),
     });
     setToken(device.token);
     me = device;
@@ -642,11 +757,14 @@ function showPairing(message, tone = 'error') {
 }
 
 async function enterApp() {
+  knownDevices = [];
+  roomMembers = [];
   const legacy = !isHost && me && me.legacy;
   currentDirection = isHost ? 'toPhone' : legacy ? 'toPC' : 'toPeer';
+  await syncOwnModel();
   $('#pairingView').classList.add('hidden');
   $('#mainView').classList.remove('hidden');
-  $('#deviceLabel').textContent = me && me.host ? 'Ordinateur hôte' : (me && me.name) || '';
+  updateSelfDeviceLabel();
   $('#hostPairCard').classList.toggle('hidden', !isHost);
   $('#guestInviteCard').classList.toggle('hidden', isHost || legacy);
   $('#sessionWrap').classList.toggle('hidden', !isHost);
@@ -711,7 +829,7 @@ function bindPairForm() {
     try {
       const device = await api('/api/pair', {
         method: 'POST',
-        body: JSON.stringify({ pin, name }),
+        body: JSON.stringify({ pin, name, model: currentDeviceModel() }),
       });
       setToken(device.token);
       me = device;
@@ -795,16 +913,24 @@ function connectSocket() {
 }
 
 async function loadDevices() {
+  const requestSeq = ++devicesRequestSeq;
   try {
     const devices = await api('/api/devices');
+    if (requestSeq !== devicesRequestSeq) return;
+    knownDevices = devices;
     roomMembers = devices.filter((device) => !me || device.id !== me.id);
+    updateSelfDeviceLabel();
     renderDevices(devices);
     renderTargetSelector(roomMembers);
     const changed = renderSessionSelector(devices);
     if (changed) await refreshScoped();
     if (isHost && devices.length === 0 && !hasShownPairingHint) {
       hasShownPairingHint = true;
+      pairingTabAutoOpened = true;
       activateTab('devices');
+    } else if (isHost && devices.length > 0 && pairingTabAutoOpened) {
+      pairingTabAutoOpened = false;
+      activateTab('transfers');
     }
     maybePromptReceivePermission();
   } catch (error) {
@@ -837,7 +963,7 @@ function renderTargetSelector(members) {
   for (const member of members) {
     const option = document.createElement('option');
     option.value = member.id;
-    option.textContent = member.name;
+    option.textContent = deviceDisplayName(member);
     select.append(option);
   }
   if (!members.some((member) => member.id === selectedTargetId)) {
@@ -846,7 +972,7 @@ function renderTargetSelector(members) {
   select.value = selectedTargetId;
   if (hint) {
     const target = members.find((member) => member.id === selectedTargetId);
-    hint.textContent = target ? `Les fichiers seront envoyés à « ${target.name} ».` : '';
+    hint.textContent = target ? `Les fichiers seront envoyés à « ${deviceDisplayName(target)} ».` : '';
   }
   currentDirection = 'toPeer';
   if (previous !== selectedTargetId) renderSendHint();
@@ -860,7 +986,7 @@ function renderSendHint() {
   }
   const target = roomMembers.find((member) => member.id === selectedTargetId);
   $('#sendHint').textContent = target
-    ? `Envoi vers « ${target.name} ».`
+    ? `Envoi vers « ${deviceDisplayName(target)} ».`
     : 'Connectez un appareil pour commencer.';
 }
 
@@ -885,7 +1011,7 @@ function renderSessionSelector(devices) {
   for (const device of devices) {
     const option = document.createElement('option');
     option.value = device.id;
-    option.textContent = device.name;
+    option.textContent = deviceDisplayName(device);
     select.append(option);
   }
   if (!devices.some((device) => device.id === selectedSessionId)) {
@@ -917,8 +1043,12 @@ async function loadOutbox() {
 }
 
 async function loadInbox() {
+  const requestSeq = ++inboxRequestSeq;
   try {
     const items = await api('/api/inbox');
+    if (requestSeq !== inboxRequestSeq) return items;
+    const card = $('#inboxCard');
+    if (card) card.classList.remove('hidden');
     renderInbox(items);
     maybePromptReceivePermission();
     await autoSaveInbox(items);
@@ -1155,7 +1285,7 @@ function renderInbox(items) {
     name.textContent = item.name;
     const sub = document.createElement('div');
     sub.className = 'item-sub';
-    sub.textContent = `${fmtSize(item.size)} • ${fmtDate(item.createdAt)} • ${item.from || 'Téléphone'}`;
+    sub.textContent = `${fmtSize(item.size)} • ${fmtDate(item.createdAt)} • ${storedDeviceLabel(item.from || 'Téléphone', item.fromId)}`;
     main.append(name, sub);
 
     const actions = document.createElement('div');
@@ -1210,9 +1340,9 @@ function renderHistory(items) {
     let direction = item.direction === 'toPC' ? 'Téléphone → PC' : 'PC → Téléphone';
     if (item.direction === 'toPeer') {
       if (me && item.deviceId === me.id) {
-        direction = `Envoyé à ${item.targetName || 'un appareil'}`;
+        direction = `Envoyé à ${storedDeviceLabel(item.targetName || 'un appareil', item.targetDeviceId)}`;
       } else {
-        direction = `Reçu de ${item.deviceName || 'un appareil'}`;
+        direction = `Reçu de ${storedDeviceLabel(item.deviceName || 'un appareil', item.deviceId)}`;
       }
     }
     sub.textContent = `${direction} • ${fmtSize(item.size)} • ${fmtDate(item.time)}`;
@@ -1227,6 +1357,24 @@ function renderHistory(items) {
   }
 }
 
+async function renameDevice(device) {
+  const current =
+    device.name && !defaultDeviceName(device.name) ? device.name : deviceModelName(device);
+  const next = window.prompt('Nom de cet appareil', current);
+  if (!next || !next.trim()) return;
+  try {
+    const updated = await api(`/api/devices/${encodeURIComponent(device.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name: next.trim() }),
+    });
+    if (me && me.id === updated.id) me = { ...me, ...updated };
+    await loadDevices();
+    toast('Appareil renommé.');
+  } catch (error) {
+    toast(error.message, 'bad');
+  }
+}
+
 function renderDevices(devices) {
   const list = $('#deviceList');
   list.innerHTML = '';
@@ -1237,7 +1385,7 @@ function renderDevices(devices) {
     main.className = 'item-main';
     const name = document.createElement('div');
     name.className = 'item-name';
-    name.textContent = device.name;
+    name.textContent = deviceDisplayName(device);
     const sub = document.createElement('div');
     sub.className = 'item-sub';
     const self = me && device.id === me.id;
@@ -1246,9 +1394,19 @@ function renderDevices(devices) {
 
     li.append(main);
 
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+
+    if (isHost || self) {
+      const rename = document.createElement('button');
+      rename.type = 'button';
+      rename.className = 'ghost small';
+      rename.textContent = 'Renommer';
+      rename.addEventListener('click', () => renameDevice(device));
+      actions.append(rename);
+    }
+
     if (isHost) {
-      const actions = document.createElement('div');
-      actions.className = 'item-actions';
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'danger small';
@@ -1263,9 +1421,9 @@ function renderDevices(devices) {
         }
       });
       actions.append(remove);
-      li.append(actions);
     }
 
+    if (actions.children.length) li.append(actions);
     list.append(li);
   }
 }

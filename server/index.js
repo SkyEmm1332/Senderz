@@ -13,9 +13,11 @@ import {
   leaveRoom,
   listDevices,
   listRoomMembers,
+  renameDevice,
   revokeDevice,
   roomIdFor,
   sameRoom,
+  setDeviceModel,
   setRoom,
   verifyToken,
 } from './devices.js';
@@ -391,13 +393,13 @@ app.post('/api/pair', (req, res) => {
   if (!pairAllowed(ip)) {
     return res.status(429).json({ error: 'Trop de tentatives. Réessayez dans quelques minutes.' });
   }
-  const { pin, pairToken, name } = req.body || {};
+  const { pin, pairToken, name, model } = req.body || {};
   if (!validatePairing({ pin, token: pairToken })) {
     recordPairFailure(ip);
     return res.status(401).json({ error: 'Code ou QR invalide ou expiré' });
   }
   pairFailures.delete(ip);
-  const { device, token } = createDevice(name, { legacy: true });
+  const { device, token } = createDevice(name, { legacy: true, model });
   broadcast('devices', { devices: listDevices() });
   return res.json({ ...device, token });
 });
@@ -407,7 +409,10 @@ app.post('/api/guest', (req, res) => {
   if (!guestAllowed(ip)) {
     return res.status(429).json({ error: 'Trop de nouvelles sessions. Réessayez plus tard.' });
   }
-  const { device, token } = createDevice((req.body || {}).name, { local: isLoopback(req) });
+  const { device, token } = createDevice((req.body || {}).name, {
+    local: isLoopback(req),
+    model: (req.body || {}).model,
+  });
   broadcast('devices', { roomId: device.roomId, devices: listRoomMembers(device.roomId) }, { roomId: device.roomId });
   return res.json({ ...device, token });
 });
@@ -452,11 +457,14 @@ app.post('/api/invite/join', (req, res) => {
   const previousRoom = device ? roomIdFor(device.id) : null;
 
   if (device) {
+    const model = (req.body || {}).model;
+    if (model) device = setDeviceModel(device.id, model) || device;
     device = setRoom(device.id, invite.roomId);
   } else {
     const created = createDevice((req.body || {}).name, {
       roomId: invite.roomId,
       local: isLoopback(req),
+      model: (req.body || {}).model,
     });
     device = created.device;
     deviceToken = created.token;
@@ -534,6 +542,25 @@ app.post('/api/logout', auth, (req, res) => {
 app.get('/api/devices', auth, (req, res) => {
   if (req.device.host) return res.json(listDevices());
   return res.json(listRoomMembers(req.roomId));
+});
+
+app.patch('/api/devices/:id', auth, (req, res) => {
+  const id = req.params.id;
+  if (!req.device.host && req.device.id !== id) {
+    return res.status(403).json({ error: 'Vous ne pouvez renommer que cet appareil' });
+  }
+  const body = req.body || {};
+  let device = body.name ? renameDevice(id, body.name) : null;
+  if (body.model) device = setDeviceModel(id, body.model) || device;
+  if (!device) {
+    return res.status(400).json({ error: 'Nom invalide ou appareil introuvable' });
+  }
+  const roomId = roomIdFor(id);
+  if (roomId) {
+    broadcast('devices', { roomId, devices: listRoomMembers(roomId) }, { roomId });
+  }
+  broadcast('devices', { devices: listDevices() });
+  return res.json(device);
 });
 
 app.delete('/api/devices/:id', hostOnly, (req, res) => {
