@@ -27,8 +27,7 @@ export const OUTBOX_DIR = path.join(DATA_DIR, 'outbox');
 export const TEMP_DIR = path.join(DATA_DIR, 'tmp');
 export const DEVICES_FILE = path.join(DATA_DIR, 'devices.json');
 export const FILES_FILE = path.join(DATA_DIR, 'files.json');
-export const HOST_TOKEN_FILE = path.join(DATA_DIR, 'host-token');
-export const PAIR_TTL_MS = positiveInt(process.env.SENDERZ_PAIR_TTL, 10 * 60 * 1000);
+export const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
 export const MAX_FILE_SIZE = positiveInt(
   process.env.SENDERZ_MAX_FILE_SIZE,
   20 * 1024 * 1024 * 1024,

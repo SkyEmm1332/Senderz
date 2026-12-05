@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { DEVICES_FILE, HOST_TOKEN_FILE } from './config.js';
+import { DEVICES_FILE } from './config.js';
 import { readJson, writeJson } from './store.js';
 
+const DEFAULT_ROOM = 'default';
 let devices = readJson(DEVICES_FILE, []);
 
 function save() {
   writeJson(DEVICES_FILE, devices);
+}
+
+function roomOf(device) {
+  return device.roomId || DEFAULT_ROOM;
 }
 
 function cleanText(value, fallback, maxLength) {
@@ -33,21 +36,27 @@ export function publicDevice(device) {
   };
 }
 
-export function listDevices() {
+export function listDevices(roomId = DEFAULT_ROOM) {
   return devices
+    .filter((device) => roomOf(device) === roomId)
     .map(publicDevice)
     .sort((a, b) => new Date(b.lastSeenAt) - new Date(a.lastSeenAt));
 }
 
-export function getDevice(id) {
-  return devices.find((device) => device.id === id) || null;
+export function getDevice(id, roomId = null) {
+  return (
+    devices.find(
+      (device) => device.id === id && (roomId === null || roomOf(device) === roomId),
+    ) || null
+  );
 }
 
-export function createDevice({ name, model } = {}) {
+export function createDevice({ name, model, roomId = DEFAULT_ROOM } = {}) {
   const token = crypto.randomBytes(24).toString('hex');
   const now = new Date().toISOString();
   const device = {
     id: crypto.randomUUID(),
+    roomId: roomId || DEFAULT_ROOM,
     name: cleanText(name, 'Appareil', 40),
     model: cleanText(model, 'Appareil', 40),
     tokenHash: hashToken(token),
@@ -68,30 +77,15 @@ export function verifyDeviceToken(token) {
     device.lastSeenAt = new Date().toISOString();
     save();
   }
-  return publicDevice(device);
+  return { ...publicDevice(device), roomId: roomOf(device) };
 }
 
-export function revokeDevice(id) {
-  const index = devices.findIndex((device) => device.id === id);
+export function revokeDevice(id, roomId = null) {
+  const index = devices.findIndex(
+    (device) => device.id === id && (roomId === null || roomOf(device) === roomId),
+  );
   if (index === -1) return false;
   devices.splice(index, 1);
   save();
   return true;
 }
-
-function loadHostToken() {
-  const fromEnv = String(process.env.SENDERZ_HOST_KEY || '').trim();
-  if (fromEnv) return fromEnv;
-  try {
-    const existing = fs.readFileSync(HOST_TOKEN_FILE, 'utf8').trim();
-    if (existing) return existing;
-  } catch {
-    // first launch
-  }
-  const created = crypto.randomBytes(32).toString('hex');
-  fs.mkdirSync(path.dirname(HOST_TOKEN_FILE), { recursive: true });
-  fs.writeFileSync(HOST_TOKEN_FILE, created, { mode: 0o600 });
-  return created;
-}
-
-export const HOST_TOKEN = loadHostToken();

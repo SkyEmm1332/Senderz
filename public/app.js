@@ -1,13 +1,38 @@
 const TOKEN_KEY = 'senderz.deviceToken';
-const HOST_KEY = 'senderz.hostToken';
+const DEVICE_KEY_STORAGE = 'senderz.deviceKey';
 const SAVED_KEY = 'senderz.savedFileIds';
 const INBOX_DB = 'senderz.inbox';
 const INBOX_STORE = 'handles';
 
 const $ = (selector) => document.querySelector(selector);
 
+function deviceFamily(userAgent) {
+  if (/iPhone|iPod/i.test(userAgent)) return 'iphone';
+  if (/iPad/i.test(userAgent)) return 'ipad';
+  if (/Android/i.test(userAgent)) return 'android';
+  if (/Windows/i.test(userAgent)) return 'windows';
+  if (/Macintosh/i.test(userAgent)) return 'mac';
+  if (/Linux|CrOS/i.test(userAgent)) return 'linux';
+  return 'other';
+}
+
+function deviceFingerprint() {
+  const navigatorInfo = window.navigator;
+  const languages = (navigatorInfo.languages || [navigatorInfo.language || '']).slice(0, 2).join(',');
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  return JSON.stringify([
+    deviceFamily(navigatorInfo.userAgent || ''),
+    `${screen.width}x${screen.height}x${screen.colorDepth}`,
+    timezone,
+    languages,
+    navigatorInfo.maxTouchPoints || 0,
+  ]);
+}
+
+const deviceKey = localStorage.getItem(DEVICE_KEY_STORAGE) || deviceFingerprint();
+localStorage.setItem(DEVICE_KEY_STORAGE, deviceKey);
+
 let token = localStorage.getItem(TOKEN_KEY) || '';
-let hostToken = localStorage.getItem(HOST_KEY) || '';
 let role = null;
 let me = null;
 let files = [];
@@ -29,13 +54,8 @@ let savedIds = loadSavedIds();
 
 const initialUrl = new URL(location.href);
 const pendingPair = initialUrl.searchParams.get('pair') || '';
-const pendingHost = initialUrl.searchParams.get('host') || '';
 
-if (pendingHost) {
-  hostToken = pendingHost;
-  localStorage.setItem(HOST_KEY, hostToken);
-}
-stripUrlParams(['host', 'pair']);
+stripUrlParams(['pair']);
 
 function stripUrlParams(names) {
   const url = new URL(location.href);
@@ -44,9 +64,8 @@ function stripUrlParams(names) {
 }
 
 function authHeaders(headers = {}) {
-  const result = { ...headers };
+  const result = { ...headers, 'X-Senderz-Device': deviceKey };
   if (token) result.Authorization = `Bearer ${token}`;
-  if (hostToken) result['X-Host-Token'] = hostToken;
   return result;
 }
 
@@ -155,7 +174,7 @@ function updateInboxUi() {
   if (!folderApiSupported()) {
     button.classList.add('hidden');
     text.textContent =
-      'Ouvre cette page dans Chrome ou Edge sur le PC pour autoriser l’écriture dans un dossier local.';
+      'Ouvre cette page dans Chrome ou Edge sur l’appareil pour autoriser l’écriture dans un dossier local.';
     badge.textContent = 'Non disponible';
     return;
   }
@@ -239,7 +258,7 @@ async function persistReceivedFiles() {
     renderReceived();
     if (saved) showToast(`${saved} fichier(s) enregistré(s) dans PhoneDrop.`);
     if (failed) {
-      showToast(`${failed} fichier(s) n’ont pas pu être enregistrés sur ce PC.`, 'bad');
+      showToast(`${failed} fichier(s) n’ont pas pu être enregistrés sur cet appareil.`, 'bad');
     }
   } finally {
     savingFiles = false;
@@ -287,7 +306,7 @@ async function restoreInboxFolder() {
 
 async function chooseInboxFolder() {
   if (!folderApiSupported()) {
-    showToast('Utilise Chrome ou Edge sur le PC pour choisir un dossier.', 'bad');
+    showToast('Utilise Chrome ou Edge sur cet appareil pour choisir un dossier.', 'bad');
     return;
   }
 
@@ -325,7 +344,7 @@ async function chooseInboxFolder() {
     updateInboxUi();
     closeInboxAuthDialog();
     renderReceived();
-    showToast('Dossier PhoneDrop autorisé sur ce PC.');
+    showToast('Dossier PhoneDrop autorisé sur cet appareil.');
     await persistReceivedFiles();
   } catch (error) {
     if (error.name !== 'AbortError') showToast(error.message, 'bad');
@@ -352,8 +371,8 @@ function updateOptionsUi() {
   $('#hostModeOption').classList.toggle('hidden', !device);
   $('#forgetOption').classList.toggle('hidden', !device);
   $('#optionsText').textContent = device
-    ? 'Cet appareil est connecté à un ordinateur en mode téléphone.'
-    : 'Cet appareil affiche l’interface PC. Tu peux le passer en mode téléphone pour rejoindre un autre ordinateur.';
+    ? 'Cet appareil est connecté à un autre appareil. Tu peux revenir à ton propre code de connexion.'
+    : 'Cet appareil affiche son propre code de connexion. Tu peux rejoindre un autre appareil avec son code.';
 }
 
 function openOptionsDialog() {
@@ -372,9 +391,7 @@ function closeOptionsDialog() {
 
 function enterHostMode() {
   token = '';
-  hostToken = '';
   localStorage.removeItem(TOKEN_KEY);
-  localStorage.removeItem(HOST_KEY);
   location.reload();
 }
 
@@ -440,7 +457,7 @@ function showHostView() {
   $('#appView').classList.remove('hidden');
   $('#hostView').classList.remove('hidden');
   $('#deviceView').classList.add('hidden');
-  $('#roleBadge').textContent = 'Hôte';
+  $('#roleBadge').textContent = 'Mon appareil';
   $('#roleBadge').classList.remove('hidden');
   $('#deviceName').classList.add('hidden');
   $('#forgetBtn').classList.add('hidden');
@@ -452,7 +469,7 @@ function showDeviceView() {
   $('#appView').classList.remove('hidden');
   $('#hostView').classList.add('hidden');
   $('#deviceView').classList.remove('hidden');
-  $('#roleBadge').textContent = 'Téléphone';
+  $('#roleBadge').textContent = 'Connecté';
   $('#roleBadge').classList.remove('hidden');
   $('#deviceName').textContent = me ? `${me.name} · ${me.model}` : '';
   $('#deviceName').classList.remove('hidden');
@@ -474,9 +491,7 @@ async function pairDevice({ code, token: inviteToken } = {}) {
   token = data.token;
   me = data.device;
   role = 'device';
-  hostToken = '';
   localStorage.setItem(TOKEN_KEY, token);
-  localStorage.removeItem(HOST_KEY);
   showDeviceView();
   setStatus('online', 'Connecté');
   await refreshData();
@@ -518,9 +533,7 @@ async function init() {
   } catch (error) {
     if (error.status === 401) {
       token = '';
-      hostToken = '';
       localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(HOST_KEY);
       role = null;
       showPairView();
       setStatus('online', 'Serveur accessible');
@@ -571,9 +584,8 @@ async function refreshData() {
   }
 }
 
-async function loadInvite({ refresh = false, base = '' } = {}) {
+async function loadInvite({ base = '' } = {}) {
   const body = {};
-  if (refresh) body.refresh = true;
   if (base) body.base = base;
   invite = await api('/api/invite', {
     method: 'POST',
@@ -587,7 +599,7 @@ function renderInvite() {
   if (!invite) return;
   $('#pairCode').textContent = invite.code;
   $('#joinUrl').value = invite.joinUrl;
-  $('#inviteExpiry').textContent = `Valable jusqu’à ${formatDate(invite.expiresAt)}.`;
+  $('#inviteExpiry').textContent = 'Ce code est propre à cet appareil et reste le même.';
   const image = $('#inviteQr');
   const wrap = image.parentElement;
   if (invite.qr) {
@@ -735,7 +747,7 @@ function connectEvents() {
   if (events) events.close();
   const params = new URLSearchParams();
   if (token) params.set('token', token);
-  if (hostToken) params.set('host', hostToken);
+  params.set('device', deviceKey);
   const query = params.toString();
   events = new EventSource(`/api/events${query ? `?${query}` : ''}`);
   events.addEventListener('refresh', async () => {
@@ -767,7 +779,7 @@ function uploadOne(file, target, onProgress) {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/files?${params.toString()}`);
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-    if (hostToken) xhr.setRequestHeader('X-Host-Token', hostToken);
+    xhr.setRequestHeader('X-Senderz-Device', deviceKey);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress((event.loaded / event.total) * 100);
@@ -881,15 +893,6 @@ function bindUi() {
   $('#dialogLater').addEventListener('click', closeInboxAuthDialog);
 
   $('#forgetBtn').addEventListener('click', enterHostMode);
-
-  $('#refreshInvite').addEventListener('click', async () => {
-    try {
-      await loadInvite({ refresh: true, base: $('#publicBase').value.trim() });
-      showToast('Nouveau code généré.');
-    } catch (error) {
-      showToast(error.message, 'bad');
-    }
-  });
 
   $('#applyBase').addEventListener('click', async () => {
     try {

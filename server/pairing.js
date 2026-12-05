@@ -1,31 +1,21 @@
-import crypto from 'node:crypto';
-import { PAIR_TTL_MS } from './config.js';
+import { ensureRoom, getRoomByCode, getRoomByToken } from './rooms.js';
 
-let current = null;
-
-function create() {
-  const now = Date.now();
+function inviteFor(room) {
   return {
-    code: String(crypto.randomInt(0, 1_000_000)).padStart(6, '0'),
-    token: crypto.randomBytes(18).toString('hex'),
-    createdAt: now,
-    expiresAt: now + PAIR_TTL_MS,
+    code: room.code,
+    token: room.id,
+    roomId: room.id,
+    createdAt: room.createdAt,
   };
 }
 
-export function getInvite() {
-  if (!current || current.expiresAt <= Date.now()) current = create();
-  return current;
-}
-
-export function refreshInvite() {
-  current = create();
-  return current;
+export function getInvite(roomId) {
+  return inviteFor(ensureRoom(roomId));
 }
 
 export function findInvite({ code, token } = {}) {
-  const invite = getInvite();
-  if (token && String(token) === invite.token) return invite;
-  if (code && String(code).trim() === invite.code) return invite;
-  return null;
+  let room = null;
+  if (token) room = getRoomByToken(token);
+  if (!room && code) room = getRoomByCode(code);
+  return room ? inviteFor(room) : null;
 }

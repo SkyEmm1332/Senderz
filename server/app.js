@@ -3,10 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import { INBOX_DIR, MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
-import { HOST_TOKEN, createDevice, getDevice, listDevices, revokeDevice } from './devices.js';
+import { createDevice, getDevice, listDevices, revokeDevice } from './devices.js';
 import {
   clientIp,
-  deviceTokenFromRequest,
   isLoopback,
   requireActor,
   requireHost,
@@ -14,7 +13,7 @@ import {
 } from './auth.js';
 import { addEventClient, broadcastRefresh } from './events.js';
 import { canAccessFile, getFile, listFiles, saveUpload } from './files.js';
-import { findInvite, getInvite, refreshInvite } from './pairing.js';
+import { findInvite, getInvite } from './pairing.js';
 import { isLocalHostname, lanUrls, normalizeBase, requestOrigin } from './network.js';
 
 const PAIR_LIMIT = 20;
@@ -78,15 +77,9 @@ export function createApp() {
 
   app.get('/api/session', (req, res) => {
     const actor = resolveActor(req);
-    if (!actor) {
-      const supplied =
-        Boolean(deviceTokenFromRequest(req)) ||
-        Boolean(req.get('x-host-token')) ||
-        typeof req.query.host === 'string';
-      if (supplied) return res.status(401).json({ error: 'Session invalide' });
-      return res.json({ role: null });
+    if (actor.role === 'host') {
+      return res.json({ role: 'host', code: actor.roomCode });
     }
-    if (actor.role === 'host') return res.json({ role: 'host' });
     return res.json({ role: 'device', device: actor.device });
   });
 
@@ -97,12 +90,11 @@ export function createApp() {
       inboxDir: INBOX_DIR,
       urls: lanUrls(),
       localAutoSave: local,
-      hostToken: local ? HOST_TOKEN : undefined,
     });
   });
 
   app.post('/api/invite', requireHost, async (req, res) => {
-    const invite = (req.body || {}).refresh ? refreshInvite() : getInvite();
+    const invite = getInvite(req.actor.roomId);
     const base = chooseBase(req);
     const joinUrl = `${base}/?pair=${invite.token}`;
     let qr = null;
@@ -116,7 +108,6 @@ export function createApp() {
       joinUrl,
       qr,
       base,
-      expiresAt: new Date(invite.expiresAt).toISOString(),
     });
   });
 
@@ -132,17 +123,17 @@ export function createApp() {
       return res.status(401).json({ error: 'Code ou lien d’appairage invalide' });
     }
     pairFailures.delete(ip);
-    const created = createDevice({ name, model });
+    const created = createDevice({ name, model, roomId: invite.roomId });
     broadcastRefresh('devices');
     return res.status(201).json({ device: created.device, token: created.token });
   });
 
   app.get('/api/devices', requireHost, (req, res) => {
-    res.json({ devices: listDevices() });
+    res.json({ devices: listDevices(req.actor.roomId) });
   });
 
   app.delete('/api/devices/:id', requireHost, (req, res) => {
-    if (!revokeDevice(req.params.id)) {
+    if (!revokeDevice(req.params.id, req.actor.roomId)) {
       return res.status(404).json({ error: 'Appareil introuvable' });
     }
     broadcastRefresh('devices');
@@ -169,7 +160,7 @@ export function createApp() {
       direction = 'toPhone';
       const target = String(req.query.target || '').trim();
       if (target && target !== 'all') {
-        if (!getDevice(target)) {
+        if (!getDevice(target, req.actor.roomId)) {
           return res.status(400).json({ error: 'Destinataire introuvable' });
         }
         targetDeviceId = target;
@@ -185,6 +176,7 @@ export function createApp() {
         direction,
         owner: req.actor.role === 'host' ? { name: 'Ordinateur' } : req.actor.device,
         targetDeviceId,
+        roomId: req.actor.roomId,
       });
       broadcastRefresh('files');
       return res.status(201).json({ file });

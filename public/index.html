@@ -31,10 +31,9 @@
         <section id="pairView" class="pair-view hidden">
           <div class="card pair-card">
             <p class="eyebrow">Appairage</p>
-            <h1>Connecter ce téléphone</h1>
+            <h1>Rejoindre un autre appareil</h1>
             <p class="muted">
-              Saisis le code affiché sur l’ordinateur, ou ouvre directement le lien ou le QR code
-              depuis la page Senderz du PC.
+              Saisis le code affiché sur l’autre appareil, ou ouvre directement son lien ou son QR code.
             </p>
             <form id="pairForm" class="stack">
               <label class="field">
@@ -56,7 +55,7 @@
               <button class="primary" type="submit">Se connecter</button>
               <p class="error hidden" id="pairError"></p>
             </form>
-            <button class="ghost pair-back" id="pairBackBtn" type="button">Retour à l’interface PC</button>
+            <button class="ghost pair-back" id="pairBackBtn" type="button">Retour à mon interface</button>
           </div>
         </section>
 
@@ -74,7 +73,7 @@
                 <p class="muted small" id="inboxPath"></p>
                 <div class="receive-setup hidden" id="receiveSetup">
                   <div>
-                    <strong>Enregistrer sur ce PC</strong>
+                    <strong>Enregistrer sur cet appareil</strong>
                     <p class="muted small" id="receiveSetupText"></p>
                   </div>
                   <button class="primary" id="chooseFolderBtn" type="button">Autoriser PhoneDrop</button>
@@ -117,9 +116,8 @@
                 <div class="card-head">
                   <div>
                     <p class="eyebrow">Connexion</p>
-                    <h2>Connecter un appareil</h2>
+                    <h2>Code de cet appareil</h2>
                   </div>
-                  <button class="ghost small" id="refreshInvite" type="button">Nouveau code</button>
                 </div>
                 <div class="pair-code" id="pairCode">------</div>
                 <p class="muted small" id="inviteExpiry"></p>
@@ -161,11 +159,11 @@
                 <div class="card-head">
                   <div>
                     <p class="eyebrow">Envoi</p>
-                    <h2>Envoyer au PC</h2>
+                    <h2>Envoyer à l’autre appareil</h2>
                   </div>
                 </div>
                 <p class="muted small">
-                  Le fichier est enregistré automatiquement sur l’ordinateur, sans bouton de
+                  Le fichier est enregistré automatiquement sur l’autre appareil, sans bouton de
                   téléchargement.
                 </p>
                 <label class="dropzone" for="deviceFileInput" id="deviceDrop">
@@ -187,12 +185,12 @@
                 <div class="card-head">
                   <div>
                     <p class="eyebrow">Réception</p>
-                    <h2>Fichiers du PC</h2>
+                    <h2>Fichiers de l’autre appareil</h2>
                   </div>
                 </div>
                 <ul class="file-list" id="remoteList"></ul>
                 <p class="empty hidden" id="remoteEmpty">
-                  Aucun fichier envoyé par l’ordinateur pour le moment.
+                  Aucun fichier envoyé par l’autre appareil pour le moment.
                 </p>
               </section>
             </div>
@@ -208,7 +206,7 @@
         <p class="eyebrow">Réception</p>
         <h2>Autoriser le dossier PhoneDrop</h2>
         <p class="muted">
-          Un téléphone vient d’être connecté. Choisis le dossier Téléchargements sur ce PC :
+          Un autre appareil vient d’être connecté. Choisis le dossier Téléchargements sur cet appareil :
           Senderz y créera `PhoneDrop` et y enregistrera automatiquement les fichiers reçus.
         </p>
         <div class="dialog-actions">
@@ -225,10 +223,10 @@
         <p class="muted" id="optionsText"></p>
         <div class="stack options-actions">
           <button class="primary hidden" id="connectPhoneOption" type="button">
-            Se connecter à un ordinateur
+            Rejoindre un autre appareil
           </button>
           <button class="ghost hidden" id="hostModeOption" type="button">
-            Revenir à l’interface PC
+            Revenir à mon interface
           </button>
           <button class="ghost hidden" id="forgetOption" type="button">
             Déconnecter cet appareil

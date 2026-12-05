@@ -1,5 +1,5 @@
-import crypto from 'node:crypto';
-import { HOST_TOKEN, verifyDeviceToken } from './devices.js';
+import { verifyDeviceToken } from './devices.js';
+import { ensureRoom, roomIdFromRequest } from './rooms.js';
 
 const PROXY_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded', 'x-forwarded-proto', 'x-forwarded-host'];
 
@@ -13,23 +13,6 @@ export function isLoopback(req) {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 }
 
-function requestHostToken(req) {
-  const header = req.get('x-host-token');
-  if (header) return header;
-  return typeof req.query.host === 'string' ? req.query.host : '';
-}
-
-export function matchesHostToken(value) {
-  if (!value || !HOST_TOKEN) return false;
-  const left = Buffer.from(String(value));
-  const right = Buffer.from(HOST_TOKEN);
-  return left.length === right.length && crypto.timingSafeEqual(left, right);
-}
-
-export function isHostRequest(req) {
-  return isLoopback(req) || matchesHostToken(requestHostToken(req));
-}
-
 export function deviceTokenFromRequest(req) {
   const authorization = req.get('authorization') || '';
   if (authorization.toLowerCase().startsWith('bearer ')) {
@@ -41,10 +24,10 @@ export function deviceTokenFromRequest(req) {
 }
 
 export function resolveActor(req) {
-  if (matchesHostToken(requestHostToken(req))) return { role: 'host' };
   const device = verifyDeviceToken(deviceTokenFromRequest(req));
-  if (device) return { role: 'device', device };
-  return { role: 'host' };
+  if (device) return { role: 'device', device, roomId: device.roomId };
+  const room = ensureRoom(roomIdFromRequest(req));
+  return { role: 'host', roomId: room.id, roomCode: room.code };
 }
 
 export function requireActor(req, res, next) {
@@ -59,7 +42,7 @@ export function requireHost(req, res, next) {
   if (!actor || actor.role !== 'host') {
     return res.status(403).json({ error: 'Réservé à l’ordinateur hôte' });
   }
-  req.actor = { role: 'host' };
+  req.actor = actor;
   return next();
 }
 

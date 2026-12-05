@@ -9,7 +9,6 @@ import test from 'node:test';
 const tmp = await mkdtemp(path.join(os.tmpdir(), 'senderz-test-'));
 process.env.SENDERZ_DATA = path.join(tmp, 'data');
 process.env.SENDERZ_INBOX = path.join(tmp, 'inbox');
-process.env.SENDERZ_HOST_KEY = 'senderz-test-host-key';
 process.env.SENDERZ_PUBLIC_URL = 'http://127.0.0.1:4790';
 
 const { INBOX_DIR } = await import('../server/config.js');
@@ -56,7 +55,6 @@ test('appairage puis transfert téléphone vers PC', async (t) => {
   });
   assert.equal(remoteInfo.response.status, 200);
   assert.equal(remoteInfo.data.localAutoSave, false);
-  assert.equal(remoteInfo.data.hostToken, undefined);
 
   const invite = await json('/api/invite', {
     method: 'POST',
@@ -170,6 +168,62 @@ test('tout appareil sans jeton est considéré comme hôte', async () => {
   const data = await response.json();
   assert.equal(response.status, 201);
   assert.equal(data.file.direction, 'toPhone');
+});
+
+test('chaque appareil a un code stable et son propre espace', async () => {
+  const alphaHeaders = { 'x-senderz-device': 'appareil-alpha' };
+  const betaHeaders = { 'x-senderz-device': 'appareil-beta' };
+
+  const alpha = await json('/api/invite', {
+    method: 'POST',
+    headers: { ...alphaHeaders, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const alphaAgain = await json('/api/invite', {
+    method: 'POST',
+    headers: { ...alphaHeaders, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const beta = await json('/api/invite', {
+    method: 'POST',
+    headers: { ...betaHeaders, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+
+  assert.match(alpha.data.code, /^\d{6}$/);
+  assert.equal(alpha.data.code, alphaAgain.data.code);
+  assert.notEqual(alpha.data.code, beta.data.code);
+
+  const pair = await json('/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: alpha.data.code, name: 'Alpha Phone', model: 'Test' }),
+  });
+  assert.equal(pair.response.status, 201);
+
+  const alphaDevices = await json('/api/devices', { headers: alphaHeaders });
+  const betaDevices = await json('/api/devices', { headers: betaHeaders });
+  assert.ok(alphaDevices.data.devices.some((device) => device.name === 'Alpha Phone'));
+  assert.ok(!betaDevices.data.devices.some((device) => device.name === 'Alpha Phone'));
+
+  const upload = await fetch(`${base}/api/files?name=alpha.txt`, {
+    method: 'POST',
+    headers: authHeaders(pair.data.token, { 'Content-Type': 'application/octet-stream' }),
+    body: Buffer.from('alpha room'),
+  });
+  assert.equal(upload.status, 201);
+
+  const alphaFiles = await json('/api/files', { headers: alphaHeaders });
+  const betaFiles = await json('/api/files', { headers: betaHeaders });
+  assert.equal(alphaFiles.data.files.length, 1);
+  assert.equal(betaFiles.data.files.length, 0);
+
+  const wrongTarget = await fetch(`${base}/api/files?name=interdit.txt&target=${pair.data.device.id}`, {
+    method: 'POST',
+    headers: { ...betaHeaders, 'Content-Type': 'application/octet-stream' },
+    body: Buffer.from('interdit'),
+  });
+  assert.equal(wrongTarget.status, 400);
 });
 
 test('un code d’appairage invalide est refusé', async () => {

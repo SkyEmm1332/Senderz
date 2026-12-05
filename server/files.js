@@ -57,7 +57,7 @@ export function publicFile(file, { includePath = false } = {}) {
   return value;
 }
 
-export async function saveUpload({ stream, name, direction, owner, targetDeviceId }) {
+export async function saveUpload({ stream, name, direction, owner, targetDeviceId, roomId }) {
   const id = crypto.randomUUID();
   const filename = safeFilename(name);
   let tempPath = null;
@@ -99,6 +99,7 @@ export async function saveUpload({ stream, name, direction, owner, targetDeviceI
 
     const file = {
       id,
+      roomId: roomId || 'default',
       name: filename,
       size,
       direction,
@@ -128,6 +129,7 @@ function availableFiles() {
 
 export function listFiles(actor) {
   const visible = availableFiles().filter((file) => {
+    if ((file.roomId || 'default') !== actor.roomId) return false;
     if (actor.role === 'host') return file.direction === 'toPc';
     if (file.direction !== 'toPhone') return false;
     return !file.targetDeviceId || file.targetDeviceId === actor.device.id;
@@ -137,6 +139,7 @@ export function listFiles(actor) {
 
 export function canAccessFile(file, actor) {
   if (!file) return false;
+  if ((file.roomId || 'default') !== actor.roomId) return false;
   if (actor.role === 'host') return file.direction === 'toPc';
   if (file.direction !== 'toPhone') return false;
   return !file.targetDeviceId || file.targetDeviceId === actor.device.id;
