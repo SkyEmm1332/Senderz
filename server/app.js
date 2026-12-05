@@ -1,0 +1,230 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import QRCode from 'qrcode';
+import { INBOX_DIR, MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
+import { HOST_TOKEN, createDevice, getDevice, listDevices, revokeDevice } from './devices.js';
+import {
+  clientIp,
+  deviceTokenFromRequest,
+  isLoopback,
+  requireActor,
+  requireHost,
+  resolveActor,
+} from './auth.js';
+import { addEventClient, broadcastRefresh } from './events.js';
+import { canAccessFile, getFile, listFiles, saveUpload } from './files.js';
+import { findInvite, getInvite, refreshInvite } from './pairing.js';
+import { isLocalHostname, lanUrls, normalizeBase, requestOrigin } from './network.js';
+
+const PAIR_LIMIT = 20;
+const PAIR_WINDOW_MS = 10 * 60 * 1000;
+const pairFailures = new Map();
+
+function pairAllowed(ip) {
+  const entry = pairFailures.get(ip);
+  if (!entry) return true;
+  if (entry.reset <= Date.now()) {
+    pairFailures.delete(ip);
+    return true;
+  }
+  return entry.count < PAIR_LIMIT;
+}
+
+function recordPairFailure(ip) {
+  const now = Date.now();
+  const entry = pairFailures.get(ip);
+  if (!entry || entry.reset <= now) {
+    pairFailures.set(ip, { count: 1, reset: now + PAIR_WINDOW_MS });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function chooseBase(req) {
+  const requested = normalizeBase((req.body || {}).base);
+  if (requested) return requested;
+  const configured = normalizeBase(process.env.SENDERZ_PUBLIC_URL);
+  if (configured) return configured;
+  const origin = requestOrigin(req);
+  if (origin) {
+    const { hostname } = new URL(origin);
+    if (!isLocalHostname(hostname)) return origin;
+  }
+  return lanUrls()[0] || origin || `http://localhost:${PORT}`;
+}
+
+export function createApp() {
+  ensureDirs();
+  const app = express();
+
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    );
+    if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  app.use(express.json({ limit: '64kb' }));
+
+  app.get('/api/health', (req, res) => {
+    res.json({ ok: true, name: 'Senderz', version: '1.0.0' });
+  });
+
+  app.get('/api/session', (req, res) => {
+    const actor = resolveActor(req);
+    if (!actor) {
+      const supplied =
+        Boolean(deviceTokenFromRequest(req)) ||
+        Boolean(req.get('x-host-token')) ||
+        typeof req.query.host === 'string';
+      if (supplied) return res.status(401).json({ error: 'Session invalide' });
+      return res.json({ role: null });
+    }
+    if (actor.role === 'host') return res.json({ role: 'host' });
+    return res.json({ role: 'device', device: actor.device });
+  });
+
+  app.get('/api/info', requireHost, (req, res) => {
+    res.json({
+      name: 'Senderz',
+      inboxDir: INBOX_DIR,
+      urls: lanUrls(),
+      hostToken: isLoopback(req) ? HOST_TOKEN : undefined,
+    });
+  });
+
+  app.post('/api/invite', requireHost, async (req, res) => {
+    const invite = (req.body || {}).refresh ? refreshInvite() : getInvite();
+    const base = chooseBase(req);
+    const joinUrl = `${base}/?pair=${invite.token}`;
+    let qr = null;
+    try {
+      qr = await QRCode.toDataURL(joinUrl, { margin: 1, width: 320 });
+    } catch {
+      qr = null;
+    }
+    res.json({
+      code: invite.code,
+      joinUrl,
+      qr,
+      base,
+      expiresAt: new Date(invite.expiresAt).toISOString(),
+    });
+  });
+
+  app.post('/api/pair', (req, res) => {
+    const ip = clientIp(req);
+    if (!pairAllowed(ip)) {
+      return res.status(429).json({ error: 'Trop de tentatives. Réessaie dans quelques minutes.' });
+    }
+    const { code, token, name, model } = req.body || {};
+    const invite = findInvite({ code, token });
+    if (!invite) {
+      recordPairFailure(ip);
+      return res.status(401).json({ error: 'Code ou lien d’appairage invalide' });
+    }
+    pairFailures.delete(ip);
+    const created = createDevice({ name, model });
+    broadcastRefresh('devices');
+    return res.status(201).json({ device: created.device, token: created.token });
+  });
+
+  app.get('/api/devices', requireHost, (req, res) => {
+    res.json({ devices: listDevices() });
+  });
+
+  app.delete('/api/devices/:id', requireHost, (req, res) => {
+    if (!revokeDevice(req.params.id)) {
+      return res.status(404).json({ error: 'Appareil introuvable' });
+    }
+    broadcastRefresh('devices');
+    return res.status(204).end();
+  });
+
+  app.get('/api/files', requireActor, (req, res) => {
+    res.json({ role: req.actor.role, files: listFiles(req.actor) });
+  });
+
+  app.post('/api/files', requireActor, async (req, res, next) => {
+    const name = String(req.query.name || req.get('x-file-name') || '').trim();
+    if (!name) return res.status(400).json({ error: 'Nom de fichier manquant' });
+
+    const contentLength = Number(req.get('content-length') || 0);
+    if (contentLength > MAX_FILE_SIZE) {
+      return res.status(413).json({ error: 'Fichier trop volumineux' });
+    }
+
+    let direction;
+    let targetDeviceId = null;
+
+    if (req.actor.role === 'host') {
+      direction = 'toPhone';
+      const target = String(req.query.target || '').trim();
+      if (target && target !== 'all') {
+        if (!getDevice(target)) {
+          return res.status(400).json({ error: 'Destinataire introuvable' });
+        }
+        targetDeviceId = target;
+      }
+    } else {
+      direction = 'toPc';
+    }
+
+    try {
+      const file = await saveUpload({
+        stream: req,
+        name,
+        direction,
+        owner: req.actor.role === 'host' ? { name: 'Ordinateur' } : req.actor.device,
+        targetDeviceId,
+      });
+      broadcastRefresh('files');
+      return res.status(201).json({ file });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.get('/api/files/:id/download', requireActor, (req, res, next) => {
+    const file = getFile(req.params.id);
+    if (!file || !canAccessFile(file, req.actor) || !fs.existsSync(file.storedPath)) {
+      return res.status(404).json({ error: 'Fichier introuvable' });
+    }
+    return res.download(file.storedPath, file.name, (error) => {
+      if (error && !res.headersSent) next(error);
+    });
+  });
+
+  app.get('/api/events', (req, res) => {
+    const actor = resolveActor(req);
+    if (!actor) return res.status(401).end();
+    return addEventClient(req, res);
+  });
+
+  app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({ error: 'Endpoint introuvable' });
+  });
+
+  app.get('*', (req, res, next) => {
+    res.sendFile(path.join(PUBLIC_DIR, 'index.html'), (error) => {
+      if (error) next(error);
+    });
+  });
+
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = error.status || 500;
+    if (status >= 500) console.error(error);
+    return res.status(status).json({ error: status === 500 ? 'Erreur interne' : error.message });
+  });
+
+  return app;
+}

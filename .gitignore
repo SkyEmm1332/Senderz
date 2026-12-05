@@ -1,15 +1,6 @@
 node_modules/
-data/uploads/
-data/outbox/
-data/devices.json
-data/history.jsonl
-data/clipboard.json
-data/host-token
-data/inbox-index/
-data/inbox/
 .env
-.env.*
-!.env.example
-npm-debug.log*
+data/*
+!data/.gitkeep
 *.log
 .DS_Store
