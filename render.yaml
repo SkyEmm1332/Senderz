@@ -3,7 +3,7 @@ services:
     name: senderz
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
@@ -15,7 +15,3 @@ services:
         value: /data/inbox
       - key: NODE_ENV
         value: production
-    disk:
-      name: senderz-data
-      mountPath: /data
-      sizeGB: 1
