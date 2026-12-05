@@ -617,16 +617,26 @@ async function pairWithToken(pairToken) {
   }
 }
 
-function showPairing(message) {
+function showPairing(message, tone = 'error') {
   $('#mainView').classList.add('hidden');
   $('#pairingView').classList.remove('hidden');
   const error = $('#pairError');
-  if (message) {
+  const notice = $('#pairNotice');
+  if (notice) notice.classList.add('hidden');
+  if (message && tone === 'info') {
+    error.classList.add('hidden');
+    if (notice) {
+      notice.textContent = message;
+      notice.classList.remove('hidden');
+    }
+  } else if (message) {
     error.textContent = message;
     error.classList.remove('hidden');
   } else {
     error.classList.add('hidden');
   }
+  const createGuestBtn = $('#createGuestBtn');
+  if (createGuestBtn) createGuestBtn.classList.toggle('hidden', isHost);
   const pin = $('#pinInput');
   if (pin) pin.focus();
 }
@@ -676,6 +686,18 @@ async function enterApp() {
 }
 
 function bindPairForm() {
+  const createGuestBtn = $('#createGuestBtn');
+  if (createGuestBtn) {
+    createGuestBtn.addEventListener('click', async () => {
+      createGuestBtn.disabled = true;
+      try {
+        await createGuest();
+      } finally {
+        createGuestBtn.disabled = false;
+      }
+    });
+  }
+
   $('#pairForm').addEventListener('submit', async (event) => {
     event.preventDefault();
     const pin = $('#pinInput').value.trim();
@@ -735,7 +757,13 @@ function connectSocket() {
       if (!isHost) {
         clearToken();
         me = null;
-        createGuest();
+        selectedTargetId = '';
+        roomMembers = [];
+        currentInvite = null;
+        lastReceivePromptSignature = '';
+        hideReceivePermission();
+        $('#deviceLabel').textContent = '';
+        showPairing('Ta connexion a été déconnectée. Rejoins une connexion ou crées-en une nouvelle.', 'info');
       }
       return;
     }
@@ -1389,17 +1417,24 @@ async function disconnectDevice() {
   clearToken();
   clearTimeout(reconnectTimer);
   if (socket) {
+    const closing = socket;
+    socket = null;
     try {
-      socket.close();
+      closing.close();
     } catch {
       // ignore
     }
-    socket = null;
   }
   me = null;
   selectedTargetId = '';
+  selectedSessionId = '';
   roomMembers = [];
-  await createGuest();
+  currentInvite = null;
+  lastReceivePromptSignature = '';
+  hideReceivePermission();
+  $('#deviceLabel').textContent = '';
+  showPairing('Tu es déconnecté. Rejoins une connexion avec un code, ou crée une nouvelle connexion.', 'info');
+  toast('Déconnecté.');
 }
 
 function bindTransfers() {
