@@ -44,8 +44,7 @@ export function resolveActor(req) {
   if (matchesHostToken(requestHostToken(req))) return { role: 'host' };
   const device = verifyDeviceToken(deviceTokenFromRequest(req));
   if (device) return { role: 'device', device };
-  if (isLoopback(req)) return { role: 'host' };
-  return null;
+  return { role: 'host' };
 }
 
 export function requireActor(req, res, next) {
@@ -56,7 +55,8 @@ export function requireActor(req, res, next) {
 }
 
 export function requireHost(req, res, next) {
-  if (!isHostRequest(req)) {
+  const actor = resolveActor(req);
+  if (!actor || actor.role !== 'host') {
     return res.status(403).json({ error: 'Réservé à l’ordinateur hôte' });
   }
   req.actor = { role: 'host' };

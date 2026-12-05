@@ -346,6 +346,38 @@ function showToast(message, kind = 'good') {
   toastTimer = setTimeout(() => toast.classList.add('hidden'), 3200);
 }
 
+function updateOptionsUi() {
+  const device = role === 'device';
+  $('#connectPhoneOption').classList.toggle('hidden', device);
+  $('#hostModeOption').classList.toggle('hidden', !device);
+  $('#forgetOption').classList.toggle('hidden', !device);
+  $('#optionsText').textContent = device
+    ? 'Cet appareil est connecté à un ordinateur en mode téléphone.'
+    : 'Cet appareil affiche l’interface PC. Tu peux le passer en mode téléphone pour rejoindre un autre ordinateur.';
+}
+
+function openOptionsDialog() {
+  updateOptionsUi();
+  const dialog = $('#optionsDialog');
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+function closeOptionsDialog() {
+  const dialog = $('#optionsDialog');
+  if (!dialog) return;
+  if (typeof dialog.close === 'function') dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+function enterHostMode() {
+  token = '';
+  hostToken = '';
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(HOST_KEY);
+  location.reload();
+}
+
 function detectModel() {
   const ua = navigator.userAgent;
   const android = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?\)/i);
@@ -400,6 +432,7 @@ function showPairView(message = '') {
   } else {
     error.classList.add('hidden');
   }
+  updateOptionsUi();
 }
 
 function showHostView() {
@@ -411,6 +444,7 @@ function showHostView() {
   $('#roleBadge').classList.remove('hidden');
   $('#deviceName').classList.add('hidden');
   $('#forgetBtn').classList.add('hidden');
+  updateOptionsUi();
 }
 
 function showDeviceView() {
@@ -423,6 +457,7 @@ function showDeviceView() {
   $('#deviceName').textContent = me ? `${me.name} · ${me.model}` : '';
   $('#deviceName').classList.remove('hidden');
   $('#forgetBtn').classList.remove('hidden');
+  updateOptionsUi();
 }
 
 async function pairDevice({ code, token: inviteToken } = {}) {
@@ -439,7 +474,9 @@ async function pairDevice({ code, token: inviteToken } = {}) {
   token = data.token;
   me = data.device;
   role = 'device';
+  hostToken = '';
   localStorage.setItem(TOKEN_KEY, token);
+  localStorage.removeItem(HOST_KEY);
   showDeviceView();
   setStatus('online', 'Connecté');
   await refreshData();
@@ -451,23 +488,20 @@ async function pairWithLink(inviteToken) {
   try {
     await pairDevice({ token: inviteToken });
   } catch (error) {
+    setStatus('online', 'Serveur accessible');
     showPairView(error.message);
   }
 }
 
 async function init() {
   setStatus('loading', 'Connexion…');
+  if (pendingPair) {
+    await pairWithLink(pendingPair);
+    return;
+  }
   try {
     const session = await api('/api/session');
     role = session.role;
-    if (role === 'host') {
-      showHostView();
-      setStatus('online', 'Serveur connecté');
-      await restoreInboxFolder();
-      await loadHost();
-      connectEvents();
-      return;
-    }
     if (role === 'device') {
       me = session.device;
       showDeviceView();
@@ -476,12 +510,11 @@ async function init() {
       connectEvents();
       return;
     }
-    if (pendingPair) {
-      await pairWithLink(pendingPair);
-      return;
-    }
-    showPairView(pendingHost ? 'Lien hôte invalide ou expiré.' : '');
-    setStatus('online', 'Serveur accessible');
+    showHostView();
+    setStatus('online', 'Serveur connecté');
+    await restoreInboxFolder();
+    await loadHost();
+    connectEvents();
   } catch (error) {
     if (error.status === 401) {
       token = '';
@@ -489,7 +522,7 @@ async function init() {
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(HOST_KEY);
       role = null;
-      showPairView(pendingHost ? 'Lien hôte invalide ou expiré.' : '');
+      showPairView();
       setStatus('online', 'Serveur accessible');
       return;
     }
@@ -829,32 +862,15 @@ function bindUi() {
     }
   });
 
-  $('#hostLoginForm').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const key = $('#hostKeyInput').value.trim();
-    const error = $('#hostLoginError');
-    if (!key) {
-      error.textContent = 'Saisis la clé d’accès hôte.';
-      error.classList.remove('hidden');
-      return;
-    }
-    const previous = hostToken;
-    hostToken = key;
-    try {
-      const session = await api('/api/session');
-      if (session.role !== 'host') throw new Error('Cette clé ne donne pas accès à l’interface PC.');
-      localStorage.setItem(HOST_KEY, key);
-      location.reload();
-    } catch (loginError) {
-      hostToken = previous;
-      if (previous) localStorage.setItem(HOST_KEY, previous);
-      else localStorage.removeItem(HOST_KEY);
-      error.textContent = loginError.message;
-      error.classList.remove('hidden');
-    }
+  $('#optionsBtn').addEventListener('click', openOptionsDialog);
+  $('#closeOptions').addEventListener('click', closeOptionsDialog);
+  $('#connectPhoneOption').addEventListener('click', () => {
+    closeOptionsDialog();
+    showPairView();
   });
-
-  $('#hostKeyInput').addEventListener('input', () => $('#hostLoginError').classList.add('hidden'));
+  $('#hostModeOption').addEventListener('click', enterHostMode);
+  $('#forgetOption').addEventListener('click', enterHostMode);
+  $('#pairBackBtn').addEventListener('click', enterHostMode);
 
   $('#chooseFolderBtn').addEventListener('click', chooseInboxFolder);
 
@@ -864,10 +880,7 @@ function bindUi() {
   });
   $('#dialogLater').addEventListener('click', closeInboxAuthDialog);
 
-  $('#forgetBtn').addEventListener('click', () => {
-    localStorage.removeItem(TOKEN_KEY);
-    location.reload();
-  });
+  $('#forgetBtn').addEventListener('click', enterHostMode);
 
   $('#refreshInvite').addEventListener('click', async () => {
     try {

@@ -49,17 +49,14 @@ test('appairage puis transfert téléphone vers PC', async (t) => {
   const remoteSession = await json('/api/session', {
     headers: { 'x-forwarded-for': '203.0.113.10' },
   });
-  assert.equal(remoteSession.data.role, null);
+  assert.equal(remoteSession.data.role, 'host');
 
-  const remoteHost = await json('/api/info', {
-    headers: {
-      'x-forwarded-for': '203.0.113.10',
-      'x-host-token': 'senderz-test-host-key',
-    },
+  const remoteInfo = await json('/api/info', {
+    headers: { 'x-forwarded-for': '203.0.113.10' },
   });
-  assert.equal(remoteHost.response.status, 200);
-  assert.equal(remoteHost.data.localAutoSave, false);
-  assert.equal(remoteHost.data.hostToken, undefined);
+  assert.equal(remoteInfo.response.status, 200);
+  assert.equal(remoteInfo.data.localAutoSave, false);
+  assert.equal(remoteInfo.data.hostToken, undefined);
 
   const invite = await json('/api/invite', {
     method: 'POST',
@@ -156,16 +153,23 @@ test('les noms dangereux restent dans le dossier de réception', async () => {
   assert.equal(path.basename(data.file.path), 'evil.txt');
 });
 
-test('un appareil non appairé ne peut pas envoyer de fichier', async () => {
-  const response = await fetch(`${base}/api/files?name=interdit.txt`, {
+test('tout appareil sans jeton est considéré comme hôte', async () => {
+  const session = await json('/api/session', {
+    headers: { 'x-forwarded-for': '203.0.113.20' },
+  });
+  assert.equal(session.data.role, 'host');
+
+  const response = await fetch(`${base}/api/files?name=vers-telephone.txt`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/octet-stream',
       'x-forwarded-for': '203.0.113.20',
     },
-    body: Buffer.from('interdit'),
+    body: Buffer.from('depuis un nouvel hôte'),
   });
-  assert.equal(response.status, 401);
+  const data = await response.json();
+  assert.equal(response.status, 201);
+  assert.equal(data.file.direction, 'toPhone');
 });
 
 test('un code d’appairage invalide est refusé', async () => {

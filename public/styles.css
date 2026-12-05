@@ -191,21 +191,17 @@ h2 {
   margin-bottom: 22px;
 }
 
-.host-access {
-  margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
+.pair-back {
+  width: 100%;
+  margin-top: 16px;
 }
 
-.host-access summary {
-  color: var(--muted);
-  font-size: 0.8rem;
-  font-weight: 700;
-  cursor: pointer;
+.options-actions {
+  margin-top: 20px;
 }
 
-.host-access form {
-  margin-top: 14px;
+.options-actions button {
+  width: 100%;
 }
 
 .receive-setup {

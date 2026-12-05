@@ -22,6 +22,7 @@
         <div class="topbar-right">
           <span class="badge hidden" id="roleBadge"></span>
           <span class="device-name hidden" id="deviceName"></span>
+          <button class="ghost small" id="optionsBtn" type="button">Options</button>
           <button class="ghost small hidden" id="forgetBtn" type="button">Se déconnecter</button>
         </div>
       </header>
@@ -55,17 +56,7 @@
               <button class="primary" type="submit">Se connecter</button>
               <p class="error hidden" id="pairError"></p>
             </form>
-            <details class="host-access">
-              <summary>Je suis sur l’ordinateur</summary>
-              <form id="hostLoginForm" class="stack">
-                <label class="field">
-                  <span>Clé d’accès hôte</span>
-                  <input id="hostKeyInput" type="password" autocomplete="current-password" placeholder="Clé SENDERZ_HOST_KEY" />
-                </label>
-                <button class="ghost" type="submit">Ouvrir l’interface PC</button>
-                <p class="error hidden" id="hostLoginError"></p>
-              </form>
-            </details>
+            <button class="ghost pair-back" id="pairBackBtn" type="button">Retour à l’interface PC</button>
           </div>
         </section>
 
@@ -223,6 +214,26 @@
         <div class="dialog-actions">
           <button class="primary" id="dialogChooseFolder" type="button">Autoriser PhoneDrop</button>
           <button class="ghost" id="dialogLater" type="button">Plus tard</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="auth-dialog" id="optionsDialog">
+      <div class="dialog-body">
+        <p class="eyebrow">Options</p>
+        <h2>Mode de cet appareil</h2>
+        <p class="muted" id="optionsText"></p>
+        <div class="stack options-actions">
+          <button class="primary hidden" id="connectPhoneOption" type="button">
+            Se connecter à un ordinateur
+          </button>
+          <button class="ghost hidden" id="hostModeOption" type="button">
+            Revenir à l’interface PC
+          </button>
+          <button class="ghost hidden" id="forgetOption" type="button">
+            Déconnecter cet appareil
+          </button>
+          <button class="ghost" id="closeOptions" type="button">Fermer</button>
         </div>
       </div>
     </dialog>
