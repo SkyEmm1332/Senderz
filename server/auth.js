@@ -24,8 +24,12 @@ export function deviceTokenFromRequest(req) {
 }
 
 export function resolveActor(req) {
-  const device = verifyDeviceToken(deviceTokenFromRequest(req));
-  if (device) return { role: 'device', device, roomId: device.roomId };
+  const suppliedToken = deviceTokenFromRequest(req);
+  if (suppliedToken) {
+    const device = verifyDeviceToken(suppliedToken);
+    if (!device) return null;
+    return { role: 'device', device, roomId: device.roomId };
+  }
   const room = ensureRoom(roomIdFromRequest(req));
   return { role: 'host', roomId: room.id, roomCode: room.code };
 }

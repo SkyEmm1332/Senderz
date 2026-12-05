@@ -224,6 +224,53 @@ test('chaque appareil a un code stable et son propre espace', async () => {
     body: Buffer.from('interdit'),
   });
   assert.equal(wrongTarget.status, 400);
+
+  const revoke = await fetch(`${base}/api/devices/${pair.data.device.id}`, {
+    method: 'DELETE',
+    headers: alphaHeaders,
+  });
+  assert.equal(revoke.status, 204);
+
+  const revokedSession = await json('/api/session', {
+    headers: authHeaders(pair.data.token),
+  });
+  assert.equal(revokedSession.response.status, 401);
+
+  const revokedFiles = await fetch(`${base}/api/files`, {
+    headers: authHeaders(pair.data.token),
+  });
+  assert.equal(revokedFiles.status, 401);
+});
+
+test('un appareil peut quitter sa connexion et disparaît de l’hôte', async () => {
+  const invite = await json('/api/invite', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const pair = await json('/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone mobile', model: 'iPhone' }),
+  });
+  assert.equal(pair.response.status, 201);
+
+  const devicesBefore = await json('/api/devices');
+  assert.ok(devicesBefore.data.devices.some((device) => device.id === pair.data.device.id));
+
+  const leave = await fetch(`${base}/api/session`, {
+    method: 'DELETE',
+    headers: authHeaders(pair.data.token),
+  });
+  assert.equal(leave.status, 204);
+
+  const devicesAfter = await json('/api/devices');
+  assert.ok(!devicesAfter.data.devices.some((device) => device.id === pair.data.device.id));
+
+  const sessionAfter = await json('/api/session', {
+    headers: authHeaders(pair.data.token),
+  });
+  assert.equal(sessionAfter.response.status, 401);
 });
 
 test('un code d’appairage invalide est refusé', async () => {

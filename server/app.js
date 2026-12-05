@@ -77,10 +77,21 @@ export function createApp() {
 
   app.get('/api/session', (req, res) => {
     const actor = resolveActor(req);
+    if (!actor) {
+      return res.status(401).json({ error: 'Session expirée ou révoquée' });
+    }
     if (actor.role === 'host') {
       return res.json({ role: 'host', code: actor.roomCode });
     }
     return res.json({ role: 'device', device: actor.device });
+  });
+
+  app.delete('/api/session', requireActor, (req, res) => {
+    if (req.actor.role === 'device') {
+      revokeDevice(req.actor.device.id, req.actor.roomId);
+      broadcastRefresh('devices');
+    }
+    return res.status(204).end();
   });
 
   app.get('/api/info', requireHost, (req, res) => {
