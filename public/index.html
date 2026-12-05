@@ -98,9 +98,9 @@
               <div class="card-head">
                 <div>
                   <strong>Réception automatique sur ce PC</strong>
-                  <p class="muted" id="autoReceiveHint">Choisis le dossier PhoneDrop dans Téléchargements.</p>
+                  <p class="muted" id="autoReceiveHint">Choisis Téléchargements : PhoneDrop sera créé automatiquement.</p>
                 </div>
-                <button id="autoReceiveBtn" class="ghost small" type="button">Choisir le dossier</button>
+                <button id="autoReceiveBtn" class="ghost small" type="button">Activer PhoneDrop</button>
               </div>
               <p class="muted" id="inboxHint"></p>
               <ul id="inboxList" class="list"></ul>
@@ -217,6 +217,21 @@
           </div>
         </section>
       </main>
+
+      <div id="receivePermission" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="receivePermissionTitle">
+        <div class="modal-card">
+          <h2 id="receivePermissionTitle">Recevoir les fichiers automatiquement</h2>
+          <p class="muted">
+            La connexion est active. Autorisez PhoneDrop pour que les fichiers envoyés depuis le
+            téléphone soient enregistrés directement dans Téléchargements, sans bouton ni
+            téléchargement manuel.
+          </p>
+          <div class="row wrap">
+            <button id="receivePermissionAllow" class="primary" type="button">Autoriser PhoneDrop</button>
+            <button id="receivePermissionLater" class="ghost" type="button">Plus tard</button>
+          </div>
+        </div>
+      </div>
 
       <div id="toast" class="toast hidden"></div>
     </div>

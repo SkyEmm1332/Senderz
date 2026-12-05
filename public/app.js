@@ -31,6 +31,7 @@ let inboxDirHandle = null;
 let autoReceivePermission = 'none';
 let autoReceiveBusy = false;
 let autoReceivePending = false;
+let lastReceivePromptSignature = '';
 
 class UploadCanceled extends Error {}
 
@@ -204,6 +205,10 @@ function writeSavedInbox(values) {
   }
 }
 
+function usesAutoReceive() {
+  return IS_LOCAL_PAGE || 'showDirectoryPicker' in window;
+}
+
 function updateAutoReceiveUi() {
   const hint = $('#autoReceiveHint');
   const button = $('#autoReceiveBtn');
@@ -220,12 +225,13 @@ function updateAutoReceiveUi() {
   }
   button.classList.remove('hidden');
   if (!inboxDirHandle) {
-    hint.textContent = 'Choisis le dossier PhoneDrop dans Téléchargements. Garde cet onglet ouvert pour recevoir les fichiers automatiquement.';
-    button.textContent = 'Choisir le dossier';
+    hint.textContent = 'Choisis ton dossier Téléchargements : PhoneDrop sera créé automatiquement. Garde cet onglet ouvert pour recevoir les fichiers.';
+    button.textContent = 'Activer PhoneDrop';
     return;
   }
   if (autoReceivePermission === 'granted') {
-    hint.textContent = `Réception automatique activée vers « ${inboxDirHandle.name} ». Garde cet onglet ouvert pour recevoir les fichiers.`;
+    const folder = inboxDirHandle.name.toLowerCase() === 'phonedrop' ? inboxDirHandle.name : `${inboxDirHandle.name}\\PhoneDrop`;
+    hint.textContent = `Réception automatique activée vers « ${folder} ». Garde cet onglet ouvert pour recevoir les fichiers.`;
     button.textContent = 'Changer';
     return;
   }
@@ -283,7 +289,7 @@ async function chooseInboxDir() {
       // the handle still works for this session
     }
     updateAutoReceiveUi();
-    toast('Réception automatique activée.');
+    toast('Réception automatique activée dans PhoneDrop.');
     await loadInbox();
   } catch (error) {
     if (error && error.name === 'AbortError') return;
@@ -314,7 +320,7 @@ async function handleAutoReceiveClick() {
   }
   updateAutoReceiveUi();
   if (autoReceivePermission === 'granted') {
-    toast('Réception automatique activée.');
+    toast('Réception automatique activée dans PhoneDrop.');
     await loadInbox();
   } else {
     toast('Autorisation du dossier refusée.', 'bad');
@@ -363,8 +369,15 @@ async function downloadInboxBlob(item) {
   return response.blob();
 }
 
+async function inboxBaseDir() {
+  if (!inboxDirHandle) throw new Error('Dossier de réception non configuré.');
+  if (inboxDirHandle.name.toLowerCase() === 'phonedrop') return inboxDirHandle;
+  return inboxDirHandle.getDirectoryHandle('PhoneDrop', { create: true });
+}
+
 async function saveInboxBlob(item, blob) {
-  const folder = await inboxDirHandle.getDirectoryHandle(inboxFolderName(item), { create: true });
+  const base = await inboxBaseDir();
+  const folder = await base.getDirectoryHandle(inboxFolderName(item), { create: true });
   const fileName = sanitizeName(item.name, 'fichier');
   const finalName = await uniqueInboxName(folder, fileName);
   const fileHandle = await folder.getFileHandle(finalName, { create: true });
@@ -419,6 +432,50 @@ async function autoSaveInbox(items) {
 function bindAutoReceive() {
   const button = $('#autoReceiveBtn');
   if (button) button.addEventListener('click', handleAutoReceiveClick);
+
+  const allow = $('#receivePermissionAllow');
+  if (allow) {
+    allow.addEventListener('click', async () => {
+      await handleAutoReceiveClick();
+      if (autoReceivePermission === 'granted') {
+        lastReceivePromptSignature = receivePromptSignature();
+        hideReceivePermission();
+        await loadInbox();
+      }
+    });
+  }
+
+  const later = $('#receivePermissionLater');
+  if (later) {
+    later.addEventListener('click', () => {
+      lastReceivePromptSignature = receivePromptSignature();
+      hideReceivePermission();
+      toast('Tu pourras activer PhoneDrop depuis l’onglet Transferts.');
+    });
+  }
+}
+
+function receivePromptSignature() {
+  if (isHost) return selectedSessionId ? `host:${selectedSessionId}` : '';
+  return roomMembers.length ? `room:${roomMembers.map((member) => member.id).sort().join(',')}` : '';
+}
+
+function hideReceivePermission() {
+  const modal = $('#receivePermission');
+  if (modal) modal.classList.add('hidden');
+}
+
+function maybePromptReceivePermission() {
+  if (IS_LOCAL_PAGE || !usesAutoReceive()) return;
+  const modal = $('#receivePermission');
+  if (!modal || !modal.classList.contains('hidden')) return;
+  if (!isHost && me && me.legacy) return;
+  const connected = isHost ? Boolean(selectedSessionId) : roomMembers.length > 0;
+  if (!connected) return;
+  if (inboxDirHandle && autoReceivePermission === 'granted') return;
+  const signature = receivePromptSignature();
+  if (!signature || signature === lastReceivePromptSignature) return;
+  modal.classList.remove('hidden');
 }
 
 function activateTab(name) {
@@ -721,6 +778,7 @@ async function loadDevices() {
       hasShownPairingHint = true;
       activateTab('devices');
     }
+    maybePromptReceivePermission();
   } catch (error) {
     handleAuthError(error);
   }
@@ -834,6 +892,7 @@ async function loadInbox() {
   try {
     const items = await api('/api/inbox');
     renderInbox(items);
+    maybePromptReceivePermission();
     await autoSaveInbox(items);
     return items;
   } catch (error) {
@@ -1073,6 +1132,12 @@ function renderInbox(items) {
 
     const actions = document.createElement('div');
     actions.className = 'item-actions';
+
+    if (usesAutoReceive()) {
+      li.append(main);
+      list.append(li);
+      continue;
+    }
 
     const download = document.createElement('a');
     download.className = 'ghost small';
