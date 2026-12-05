@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { FILES_FILE, INBOX_DIR, MAX_FILE_SIZE, OUTBOX_DIR, TEMP_DIR } from './config.js';
+import { FILES_FILE, INBOX_DIR, MAX_FILE_SIZE, OUTBOX_DIR } from './config.js';
 import { readJson, writeJson } from './store.js';
 
 let files = readJson(FILES_FILE, []);
@@ -60,7 +60,7 @@ export function publicFile(file, { includePath = false } = {}) {
 export async function saveUpload({ stream, name, direction, owner, targetDeviceId }) {
   const id = crypto.randomUUID();
   const filename = safeFilename(name);
-  const tempPath = path.join(TEMP_DIR, `${id}.part`);
+  let tempPath = null;
   let size = 0;
 
   const limiter = new Transform({
@@ -77,19 +77,25 @@ export async function saveUpload({ stream, name, direction, owner, targetDeviceI
   });
 
   try {
-    await pipeline(stream, limiter, fs.createWriteStream(tempPath, { flags: 'wx' }));
-
-    let finalPath;
+    let folder;
+    let finalName;
     if (direction === 'toPc') {
       const folderName = `${cleanPart(owner.name) || 'Telephone'} - ${String(owner.id || 'device').slice(0, 6)}`;
-      const folder = path.join(INBOX_DIR, folderName);
+      folder = path.join(INBOX_DIR, folderName);
       await fsp.mkdir(folder, { recursive: true });
-      finalPath = uniquePath(path.join(folder, filename));
+      finalName = filename;
     } else {
-      finalPath = path.join(OUTBOX_DIR, `${id}${path.extname(filename)}`);
+      folder = OUTBOX_DIR;
+      finalName = `${id}${path.extname(filename)}`;
     }
 
+    tempPath = path.join(folder, `.${id}.part`);
+    await pipeline(stream, limiter, fs.createWriteStream(tempPath, { flags: 'wx' }));
+
+    const finalPath =
+      direction === 'toPc' ? uniquePath(path.join(folder, finalName)) : path.join(folder, finalName);
     await fsp.rename(tempPath, finalPath);
+    tempPath = null;
 
     const file = {
       id,
@@ -106,7 +112,7 @@ export async function saveUpload({ stream, name, direction, owner, targetDeviceI
     save();
     return publicFile(file, { includePath: direction === 'toPc' });
   } catch (error) {
-    await fsp.rm(tempPath, { force: true }).catch(() => {});
+    if (tempPath) await fsp.rm(tempPath, { force: true }).catch(() => {});
     throw error;
   }
 }
