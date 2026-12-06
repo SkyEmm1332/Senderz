@@ -18,6 +18,9 @@ function positiveInt(value, fallback) {
 
 export const PORT = positiveInt(process.env.SENDERZ_PORT || process.env.PORT, 4790);
 export const HOST = process.env.SENDERZ_HOST || '0.0.0.0';
+export const BROWSER_SAVE =
+  ['1', 'true'].includes(String(process.env.SENDERZ_BROWSER_SAVE || '').toLowerCase()) ||
+  Boolean(process.env.RENDER);
 export const DATA_DIR = resolvePath(process.env.SENDERZ_DATA, path.join(ROOT_DIR, 'data'));
 export const INBOX_DIR = resolvePath(
   process.env.SENDERZ_INBOX,

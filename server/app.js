@@ -1,17 +1,12 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { INBOX_DIR, MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
+import { BROWSER_SAVE, INBOX_DIR, MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
 import { createDevice, getDevice, hostDevice, listDevices, revokeDevice } from './devices.js';
-import {
-  clientIp,
-  isLoopback,
-  requireActor,
-  requireHost,
-  resolveActor,
-} from './auth.js';
-import { addEventClient, broadcastRefresh } from './events.js';
+import { clientIp, requireActor, requireHost, resolveActor } from './auth.js';
+import { addEventClient, broadcastRefresh, broadcastTransfer } from './events.js';
 import { canAccessFile, getFile, listFiles, listSentFiles, saveUpload } from './files.js';
 import { findInvite, getInvite } from './pairing.js';
 import { isLocalHostname, lanUrls, normalizeBase, requestOrigin } from './network.js';
@@ -89,18 +84,17 @@ export function createApp() {
   app.delete('/api/session', requireActor, (req, res) => {
     if (req.actor.role === 'device') {
       revokeDevice(req.actor.device.id, req.actor.roomId);
-      broadcastRefresh('devices');
+      broadcastRefresh('devices', req.actor.roomId);
     }
     return res.status(204).end();
   });
 
   app.get('/api/info', requireHost, (req, res) => {
-    const local = isLoopback(req);
     res.json({
       name: 'Senderz',
       inboxDir: INBOX_DIR,
       urls: lanUrls(),
-      localAutoSave: local,
+      localAutoSave: !BROWSER_SAVE,
     });
   });
 
@@ -135,7 +129,7 @@ export function createApp() {
     }
     pairFailures.delete(ip);
     const created = createDevice({ name, model, roomId: invite.roomId });
-    broadcastRefresh('devices');
+    broadcastRefresh('devices', invite.roomId);
     return res.status(201).json({ device: created.device, token: created.token });
   });
 
@@ -149,7 +143,7 @@ export function createApp() {
     if (!revokeDevice(req.params.id, req.actor.roomId)) {
       return res.status(404).json({ error: 'Appareil introuvable' });
     }
-    broadcastRefresh('devices');
+    broadcastRefresh('devices', req.actor.roomId);
     return res.status(204).end();
   });
 
@@ -188,18 +182,56 @@ export function createApp() {
       direction = 'toPc';
     }
 
+    const roomId = req.actor.roomId;
+    const owner = req.actor.role === 'host' ? { name: 'Ordinateur' } : req.actor.device;
+    const transfer = {
+      id: crypto.randomUUID(),
+      name,
+      direction,
+      targetDeviceId,
+      fromDeviceId: owner.id || null,
+      fromName: owner.name || 'Ordinateur',
+      status: 'uploading',
+      loaded: 0,
+      size: contentLength || null,
+      percent: contentLength ? 0 : null,
+    };
+    let lastProgressAt = 0;
+    const sendProgress = (loaded, force = false) => {
+      const now = Date.now();
+      if (!force && now - lastProgressAt < 100) return;
+      lastProgressAt = now;
+      const percent = contentLength ? Math.min(100, Math.round((loaded / contentLength) * 1000) / 10) : null;
+      broadcastTransfer(roomId, { ...transfer, loaded, percent });
+    };
+
+    sendProgress(0, true);
     try {
       const file = await saveUpload({
         stream: req,
         name,
         direction,
-        owner: req.actor.role === 'host' ? { name: 'Ordinateur' } : req.actor.device,
+        owner,
         targetDeviceId,
-        roomId: req.actor.roomId,
+        roomId,
+        onProgress: sendProgress,
       });
-      broadcastRefresh('files');
+      broadcastTransfer(roomId, {
+        ...transfer,
+        status: 'done',
+        loaded: file.size,
+        size: file.size,
+        percent: 100,
+        fileId: file.id,
+      });
+      broadcastRefresh('files', roomId);
       return res.status(201).json({ file });
     } catch (error) {
+      broadcastTransfer(roomId, {
+        ...transfer,
+        status: 'error',
+        message: error.message || 'Réception interrompue',
+      });
       return next(error);
     }
   });
@@ -217,7 +249,7 @@ export function createApp() {
   app.get('/api/events', (req, res) => {
     const actor = resolveActor(req);
     if (!actor) return res.status(401).end();
-    return addEventClient(req, res);
+    return addEventClient(req, res, actor.roomId);
   });
 
   app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));

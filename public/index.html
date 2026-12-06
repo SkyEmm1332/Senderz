@@ -267,6 +267,14 @@
       </main>
     </div>
 
+    <div class="incoming-transfer hidden" id="incomingTransfer" role="status" aria-live="polite">
+      <div class="progress-head">
+        <span id="incomingTransferLabel">Réception…</span>
+        <span id="incomingTransferValue">0 %</span>
+      </div>
+      <progress id="incomingTransferBar" max="100" value="0"></progress>
+    </div>
+
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
     <dialog class="auth-dialog" id="inboxAuthDialog">

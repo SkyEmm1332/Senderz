@@ -50,11 +50,11 @@ test('appairage puis transfert téléphone vers PC', async (t) => {
   });
   assert.equal(remoteSession.data.role, 'host');
 
-  const remoteInfo = await json('/api/info', {
+  const proxiedInfo = await json('/api/info', {
     headers: { 'x-forwarded-for': '203.0.113.10' },
   });
-  assert.equal(remoteInfo.response.status, 200);
-  assert.equal(remoteInfo.data.localAutoSave, false);
+  assert.equal(proxiedInfo.response.status, 200);
+  assert.equal(proxiedInfo.data.localAutoSave, true);
 
   const invite = await json('/api/invite', {
     method: 'POST',
@@ -129,6 +129,68 @@ test('appairage puis transfert téléphone vers PC', async (t) => {
   assert.equal(forbidden.status, 404);
 
   t.diagnostic(`réception: ${uploaded.file.path}`);
+});
+
+test('la progression de transfert est diffusée au destinataire', async () => {
+  const hostHeaders = { 'x-senderz-device': 'progression-host' };
+  const invite = await json('/api/invite', {
+    method: 'POST',
+    headers: { ...hostHeaders, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const pair = await json('/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone progression', model: 'Test' }),
+  });
+
+  const controller = new AbortController();
+  const events = await fetch(
+    `${base}/api/events?token=${encodeURIComponent(pair.data.token)}&device=progression-device`,
+    { signal: controller.signal },
+  );
+  assert.equal(events.status, 200);
+  const reader = events.body.getReader();
+
+  const transferEvent = (async () => {
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop();
+      for (const block of blocks) {
+        if (!block.startsWith('event: transfer')) continue;
+        const data = block
+          .split('\n')
+          .find((line) => line.startsWith('data: '))
+          ?.slice(6);
+        if (!data) continue;
+        const transfer = JSON.parse(data);
+        if (transfer.direction === 'toPhone' && transfer.status === 'done') return transfer;
+      }
+    }
+    throw new Error('Événement de progression manquant');
+  })();
+
+  const upload = await fetch(
+    `${base}/api/files?name=progress.txt&target=${pair.data.device.id}`,
+    {
+      method: 'POST',
+      headers: { ...hostHeaders, 'Content-Type': 'application/octet-stream' },
+      body: Buffer.from('progression de réception'),
+    },
+  );
+  assert.equal(upload.status, 201);
+
+  const transfer = await transferEvent;
+  controller.abort();
+  assert.equal(transfer.name, 'progress.txt');
+  assert.equal(transfer.status, 'done');
+  assert.equal(transfer.percent, 100);
 });
 
 test('les noms dangereux restent dans le dossier de réception', async () => {

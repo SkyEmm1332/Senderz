@@ -57,7 +57,15 @@ export function publicFile(file, { includePath = false } = {}) {
   return value;
 }
 
-export async function saveUpload({ stream, name, direction, owner, targetDeviceId, roomId }) {
+export async function saveUpload({
+  stream,
+  name,
+  direction,
+  owner,
+  targetDeviceId,
+  roomId,
+  onProgress,
+}) {
   const id = crypto.randomUUID();
   const filename = safeFilename(name);
   let tempPath = null;
@@ -72,6 +80,7 @@ export async function saveUpload({ stream, name, direction, owner, targetDeviceI
         callback(error);
         return;
       }
+      if (onProgress) onProgress(size);
       callback(null, chunk);
     },
   });

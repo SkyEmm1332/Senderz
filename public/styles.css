@@ -593,10 +593,40 @@ progress::-moz-progress-bar {
   flex: 1;
 }
 
+.incoming-transfer {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  z-index: 45;
+  width: min(420px, calc(100% - 32px));
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface-2);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
+  transform: translateX(-50%);
+}
+
+.incoming-transfer .progress-head {
+  margin-bottom: 8px;
+}
+
+.incoming-transfer progress {
+  height: 6px;
+}
+
+.incoming-transfer[data-state="error"] {
+  border-color: rgba(180, 35, 24, 0.35);
+}
+
+.incoming-transfer[data-state="error"] .progress-head {
+  color: var(--danger);
+}
+
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom));
   z-index: 50;
   max-width: min(420px, calc(100% - 32px));
   padding: 11px 16px;
@@ -607,6 +637,10 @@ progress::-moz-progress-bar {
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
   font-size: 0.85rem;
   transform: translateX(-50%);
+}
+
+body.has-transfer .toast {
+  bottom: calc(112px + env(safe-area-inset-bottom));
 }
 
 .toast[data-kind="bad"] {

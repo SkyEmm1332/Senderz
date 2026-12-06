@@ -56,6 +56,7 @@ let invite = null;
 let info = null;
 let events = null;
 let toastTimer = null;
+let incomingTransferTimer = null;
 let uploading = false;
 let localAutoSave = false;
 let inboxHandle = null;
@@ -240,6 +241,26 @@ async function createUniqueLocalFile(name) {
   throw new Error('Impossible de trouver un nom de fichier disponible.');
 }
 
+async function saveReceivedFile(file) {
+  const response = await fetch(`/api/files/${encodeURIComponent(file.id)}/download`, {
+    headers: authHeaders(),
+  });
+  if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
+  const local = await createUniqueLocalFile(file.name);
+  const writable = await local.handle.createWritable();
+  try {
+    if (response.body) {
+      await response.body.pipeTo(writable);
+    } else {
+      await writable.write(await response.blob());
+      await writable.close();
+    }
+  } catch (error) {
+    await writable.abort().catch(() => {});
+    throw error;
+  }
+}
+
 async function persistReceivedFiles() {
   if (role !== 'host' || localAutoSave || !inboxHandle || !inboxReady || savingFiles) return;
   inboxPermission = await inboxPermissionState(inboxHandle);
@@ -258,21 +279,20 @@ async function persistReceivedFiles() {
   try {
     for (const file of pending) {
       try {
-        const response = await fetch(`/api/files/${encodeURIComponent(file.id)}/download`, {
-          headers: authHeaders(),
-        });
-        if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
-        const blob = await response.blob();
-        const local = await createUniqueLocalFile(file.name);
-        const writable = await local.handle.createWritable();
-        await writable.write(blob);
-        await writable.close();
+        await saveReceivedFile(file);
         savedIds.add(file.id);
         rememberSavedIds();
         saved += 1;
       } catch (error) {
         failed += 1;
         console.error(error);
+        if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+          inboxReady = false;
+          inboxPermission = 'prompt';
+          updateInboxUi();
+          openInboxAuthDialog();
+          break;
+        }
       }
     }
     renderReceived();
@@ -1002,8 +1022,64 @@ function connectEvents() {
   events.addEventListener('refresh', () => {
     refreshRealtime();
   });
+  events.addEventListener('transfer', (event) => {
+    try {
+      renderIncomingTransfer(JSON.parse(event.data));
+    } catch {
+      // ignore malformed transfer events
+    }
+  });
   events.onerror = () => setStatus('offline', 'Reconnexion…');
   events.onopen = () => setStatus('online', role === 'host' ? 'Serveur connecté' : 'Connecté');
+}
+
+function canReceiveTransfer(data) {
+  if (!data || !data.id) return false;
+  if (role === 'host') return data.direction === 'toPc';
+  if (role === 'device') {
+    if (data.direction !== 'toPhone') return false;
+    return !data.targetDeviceId || !me || data.targetDeviceId === me.id;
+  }
+  return false;
+}
+
+function hideIncomingTransfer(delay = 0) {
+  clearTimeout(incomingTransferTimer);
+  incomingTransferTimer = setTimeout(() => {
+    $('#incomingTransfer').classList.add('hidden');
+    document.body.classList.remove('has-transfer');
+  }, delay);
+}
+
+function renderIncomingTransfer(data) {
+  if (!canReceiveTransfer(data)) return;
+  clearTimeout(incomingTransferTimer);
+  const box = $('#incomingTransfer');
+  const label = $('#incomingTransferLabel');
+  const value = $('#incomingTransferValue');
+  const bar = $('#incomingTransferBar');
+  const percent = Number.isFinite(data.percent) ? Math.max(0, Math.min(100, data.percent)) : null;
+
+  box.dataset.state = data.status === 'error' ? 'error' : data.status === 'done' ? 'done' : 'active';
+  box.classList.remove('hidden');
+  document.body.classList.add('has-transfer');
+
+  if (data.status === 'error') {
+    label.textContent = `Réception interrompue · ${data.name || 'fichier'}`;
+    value.textContent = 'Échec';
+  } else if (data.status === 'done') {
+    label.textContent = `Réception terminée · ${data.name || 'fichier'}`;
+    value.textContent = '100 %';
+  } else {
+    label.textContent = `Réception · ${data.name || 'fichier'}`;
+    value.textContent = percent === null ? '…' : `${Math.round(percent)} %`;
+  }
+
+  if (percent === null) bar.removeAttribute('value');
+  else bar.value = percent;
+
+  if (data.status === 'done') hideIncomingTransfer(1400);
+  if (data.status === 'error') hideIncomingTransfer(4000);
 }
 
 function showUploadProgress(prefix, label, percent) {
