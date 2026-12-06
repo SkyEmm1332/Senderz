@@ -60,6 +60,8 @@ let incomingTransferTimer = null;
 let uploading = false;
 let localAutoSave = false;
 let inboxHandle = null;
+let inboxRoot = null;
+let inboxFolderName = 'PhoneDrop';
 let inboxPermission = 'unknown';
 let inboxReady = false;
 let savingFiles = false;
@@ -154,12 +156,15 @@ async function getStoredInboxHandle() {
   }
 }
 
-async function storeInboxHandle(handle) {
+async function storeInboxHandle() {
   const db = await openInboxDb();
   try {
     await new Promise((resolve, reject) => {
       const transaction = db.transaction(INBOX_STORE, 'readwrite');
-      transaction.objectStore(INBOX_STORE).put(handle, 'inbox');
+      transaction.objectStore(INBOX_STORE).put(
+        { handle: inboxHandle, root: inboxRoot, folderName: inboxFolderName },
+        'inbox',
+      );
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error);
     });
@@ -171,6 +176,19 @@ async function storeInboxHandle(handle) {
 async function inboxPermissionState(handle) {
   if (!handle || typeof handle.queryPermission !== 'function') return 'granted';
   return handle.queryPermission({ mode: 'readwrite' });
+}
+
+async function ensureInboxFolder() {
+  if (!inboxRoot) return inboxHandle;
+  try {
+    inboxHandle = await inboxRoot.getDirectoryHandle(inboxFolderName);
+  } catch (error) {
+    if (error.name !== 'NotFoundError') throw error;
+    inboxHandle = await inboxRoot.getDirectoryHandle(inboxFolderName, { create: true });
+    savedIds = new Set();
+    rememberSavedIds();
+  }
+  return inboxHandle;
 }
 
 function updateInboxUi() {
@@ -204,13 +222,13 @@ function updateInboxUi() {
   }
 
   button.classList.remove('hidden');
-  if (inboxHandle && inboxReady) {
+  if ((inboxRoot || inboxHandle) && inboxReady) {
     button.textContent = 'Changer de dossier';
     text.textContent =
-      'Le dossier PhoneDrop est autorisé. Les fichiers reçus depuis le téléphone y seront enregistrés automatiquement.';
+      'Le dossier PhoneDrop est autorisé et sera recréé automatiquement s’il est supprimé. Les fichiers reçus y seront enregistrés.';
     return;
   }
-  if (inboxHandle && inboxPermission === 'prompt') {
+  if ((inboxRoot || inboxHandle) && inboxPermission === 'prompt') {
     button.textContent = 'Réautoriser PhoneDrop';
     text.textContent =
       'Le dossier PhoneDrop existe déjà. Clique pour réautoriser son écriture après le redémarrage du navigateur.';
@@ -262,9 +280,25 @@ async function saveReceivedFile(file) {
 }
 
 async function persistReceivedFiles() {
-  if (role !== 'host' || localAutoSave || !inboxHandle || !inboxReady || savingFiles) return;
-  inboxPermission = await inboxPermissionState(inboxHandle);
+  if (role !== 'host' || localAutoSave || (!inboxRoot && !inboxHandle) || !inboxReady || savingFiles) {
+    return;
+  }
+  inboxPermission = await inboxPermissionState(inboxRoot || inboxHandle);
   if (inboxPermission !== 'granted') {
+    inboxReady = false;
+    updateInboxUi();
+    if (
+      inboxPermission === 'prompt' &&
+      files.some((file) => file.direction === 'toPc' && !savedIds.has(file.id))
+    ) {
+      openInboxAuthDialog();
+    }
+    return;
+  }
+  try {
+    await ensureInboxFolder();
+  } catch (error) {
+    console.error(error);
     inboxReady = false;
     updateInboxUi();
     return;
@@ -276,6 +310,7 @@ async function persistReceivedFiles() {
   savingFiles = true;
   let saved = 0;
   let failed = 0;
+  let folderMissing = false;
   try {
     for (const file of pending) {
       try {
@@ -293,11 +328,26 @@ async function persistReceivedFiles() {
           openInboxAuthDialog();
           break;
         }
+        if (error.name === 'NotFoundError') {
+          folderMissing = true;
+          inboxHandle = null;
+          inboxRoot = null;
+          inboxReady = false;
+          inboxPermission = 'unknown';
+          updateInboxUi();
+          openInboxAuthDialog();
+          break;
+        }
       }
     }
     renderReceived();
     if (saved) showToast(`${saved} fichier(s) enregistré(s) dans PhoneDrop.`);
-    if (failed) {
+    if (folderMissing) {
+      showToast(
+        'Le dossier PhoneDrop a été supprimé. Choisis le dossier parent (Téléchargements) pour le recréer.',
+        'bad',
+      );
+    } else if (failed) {
       showToast(`${failed} fichier(s) n’ont pas pu être enregistrés sur cet appareil.`, 'bad');
     }
   } finally {
@@ -331,14 +381,26 @@ async function restoreInboxFolder() {
     return;
   }
   try {
-    inboxHandle = await getStoredInboxHandle();
-    if (inboxHandle) {
-      inboxPermission = await inboxPermissionState(inboxHandle);
+    const stored = await getStoredInboxHandle();
+    if (stored && stored.kind === 'directory') {
+      inboxHandle = stored;
+    } else if (stored && stored.root && stored.root.kind === 'directory') {
+      inboxRoot = stored.root;
+      inboxFolderName = stored.folderName || 'PhoneDrop';
+      inboxHandle = stored.handle || null;
+    } else if (stored && stored.handle && stored.handle.kind === 'directory') {
+      inboxHandle = stored.handle;
+    }
+
+    if (inboxRoot || inboxHandle) {
+      inboxPermission = await inboxPermissionState(inboxRoot || inboxHandle);
       inboxReady = inboxPermission === 'granted';
+      if (inboxReady) await ensureInboxFolder();
     }
   } catch (error) {
     console.error(error);
     inboxHandle = null;
+    inboxRoot = null;
     inboxReady = false;
   }
   updateInboxUi();
@@ -352,12 +414,14 @@ async function chooseInboxFolder() {
   }
 
   try {
-    if (inboxHandle && inboxPermission === 'prompt') {
-      const permission = await inboxHandle.requestPermission({ mode: 'readwrite' });
+    const permissionTarget = inboxRoot || inboxHandle;
+    if (permissionTarget && inboxPermission === 'prompt') {
+      const permission = await permissionTarget.requestPermission({ mode: 'readwrite' });
       inboxPermission = permission;
       inboxReady = permission === 'granted';
       updateInboxUi();
       if (inboxReady) {
+        await ensureInboxFolder();
         closeInboxAuthDialog();
         renderReceived();
         await persistReceivedFiles();
@@ -372,16 +436,21 @@ async function chooseInboxFolder() {
       mode: 'readwrite',
       startIn: 'downloads',
     });
-    const folder =
-      parent.name.toLowerCase() === 'phonedrop'
-        ? parent
-        : await parent.getDirectoryHandle('PhoneDrop', { create: true });
-    inboxHandle = folder;
+    if (parent.name.toLowerCase() === 'phonedrop') {
+      showToast(
+        'Choisis le dossier parent qui contient PhoneDrop, par exemple Téléchargements.',
+        'bad',
+      );
+      return;
+    }
+    inboxRoot = parent;
+    inboxFolderName = 'PhoneDrop';
+    inboxHandle = await parent.getDirectoryHandle('PhoneDrop', { create: true });
     inboxPermission = 'granted';
     inboxReady = true;
     savedIds = new Set();
     rememberSavedIds();
-    await storeInboxHandle(folder).catch((error) => console.error(error));
+    await storeInboxHandle().catch((error) => console.error(error));
     updateInboxUi();
     closeInboxAuthDialog();
     renderReceived();
