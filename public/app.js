@@ -178,12 +178,10 @@ function updateInboxUi() {
   const path = $('#inboxPath');
   const text = $('#receiveSetupText');
   const button = $('#chooseFolderBtn');
-  const badge = $('#inboxBadge');
 
   if (phoneClient) {
     setup.classList.add('hidden');
     path.classList.add('hidden');
-    badge.textContent = 'PhoneDrop';
     return;
   }
 
@@ -191,7 +189,6 @@ function updateInboxUi() {
     setup.classList.add('hidden');
     path.classList.remove('hidden');
     path.textContent = `Enregistrement automatique dans ${info ? info.inboxDir : 'PhoneDrop'}.`;
-    badge.textContent = 'PhoneDrop';
     return;
   }
 
@@ -202,7 +199,6 @@ function updateInboxUi() {
     button.classList.add('hidden');
     text.textContent =
       'Ouvre cette page dans Chrome ou Edge sur l’appareil pour autoriser l’écriture dans un dossier local.';
-    badge.textContent = 'Non disponible';
     return;
   }
 
@@ -211,20 +207,17 @@ function updateInboxUi() {
     button.textContent = 'Changer de dossier';
     text.textContent =
       'Le dossier PhoneDrop est autorisé. Les fichiers reçus depuis le téléphone y seront enregistrés automatiquement.';
-    badge.textContent = 'PhoneDrop';
     return;
   }
   if (inboxHandle && inboxPermission === 'prompt') {
     button.textContent = 'Réautoriser PhoneDrop';
     text.textContent =
       'Le dossier PhoneDrop existe déjà. Clique pour réautoriser son écriture après le redémarrage du navigateur.';
-    badge.textContent = 'À autoriser';
     return;
   }
   button.textContent = 'Autoriser PhoneDrop';
   text.textContent =
     'Choisis le dossier Téléchargements, ou un autre emplacement. Senderz y créera le dossier PhoneDrop.';
-  badge.textContent = 'À autoriser';
 }
 
 async function createUniqueLocalFile(name) {
@@ -393,30 +386,6 @@ function showToast(message, kind = 'good') {
   toastTimer = setTimeout(() => toast.classList.add('hidden'), 3200);
 }
 
-function updateOptionsUi() {
-  const device = role === 'device';
-  $('#connectPhoneOption').classList.toggle('hidden', device);
-  $('#hostModeOption').classList.toggle('hidden', !device);
-  $('#forgetOption').classList.toggle('hidden', !device);
-  $('#optionsText').textContent = device
-    ? 'Cet appareil est connecté à un autre appareil. Tu peux revenir à ton propre code de connexion.'
-    : 'Cet appareil affiche son propre code de connexion. Tu peux rejoindre un autre appareil avec son code.';
-}
-
-function openOptionsDialog() {
-  updateOptionsUi();
-  const dialog = $('#optionsDialog');
-  if (typeof dialog.showModal === 'function') dialog.showModal();
-  else dialog.setAttribute('open', '');
-}
-
-function closeOptionsDialog() {
-  const dialog = $('#optionsDialog');
-  if (!dialog) return;
-  if (typeof dialog.close === 'function') dialog.close();
-  else dialog.removeAttribute('open');
-}
-
 function reloadAsHost(notice = '') {
   if (reloading) return;
   reloading = true;
@@ -438,22 +407,41 @@ async function leaveDeviceSession() {
   reloadAsHost();
 }
 
+function iphoneModelName() {
+  const width = Math.min(screen.width || 0, screen.height || 0);
+  const height = Math.max(screen.width || 0, screen.height || 0);
+  const density = Math.round((window.devicePixelRatio || 1) * 10) / 10;
+  const models = [
+    [430, 932, 3, 'iPhone 15 Pro Max'],
+    [428, 926, 3, 'iPhone 12 Pro Max'],
+    [414, 896, 3, 'iPhone 11 Pro Max'],
+    [414, 896, 2, 'iPhone 11'],
+    [414, 736, 3, 'iPhone 8 Plus'],
+    [393, 852, 3, 'iPhone 15 Pro'],
+    [390, 844, 3, 'iPhone 14'],
+    [375, 812, 3, 'iPhone 13 mini'],
+    [375, 667, 2, 'iPhone SE'],
+    [320, 568, 2, 'iPhone SE (1re génération)'],
+  ];
+  const match = models.find(
+    ([modelWidth, modelHeight, modelDensity]) =>
+      modelWidth === width && modelHeight === height && modelDensity === density,
+  );
+  return match ? match[3] : 'iPhone';
+}
+
 function detectModel() {
   const ua = navigator.userAgent;
   const android = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/[^;)]*)?\)/i);
   if (android && android[1] && android[1].trim().toLowerCase() !== 'wv') {
     return android[1].trim();
   }
-  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPhone|iPod/i.test(ua)) return iphoneModelName();
   if (/iPad/i.test(ua)) return 'iPad';
   if (/Windows/i.test(ua)) return 'PC Windows';
   if (/Macintosh/i.test(ua)) return 'Mac';
   if (/Linux|CrOS/i.test(ua)) return 'PC Linux';
   return 'Appareil';
-}
-
-function guessName() {
-  return detectModel();
 }
 
 function formatSize(bytes) {
@@ -481,8 +469,8 @@ function formatDate(value) {
 
 function showPairView(message = '') {
   $('#appView').classList.add('hidden');
+  $('#connectView').classList.add('hidden');
   $('#pairView').classList.remove('hidden');
-  $('#roleBadge').classList.add('hidden');
   $('#deviceName').classList.add('hidden');
   $('#forgetBtn').classList.add('hidden');
   const error = $('#pairError');
@@ -492,32 +480,43 @@ function showPairView(message = '') {
   } else {
     error.classList.add('hidden');
   }
-  updateOptionsUi();
+}
+
+function showConnectView() {
+  $('#pairView').classList.add('hidden');
+  $('#appView').classList.add('hidden');
+  $('#connectView').classList.remove('hidden');
+  $('#deviceName').classList.add('hidden');
+  $('#forgetBtn').classList.add('hidden');
 }
 
 function showHostView() {
   $('#pairView').classList.add('hidden');
+  $('#connectView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
   $('#hostView').classList.remove('hidden');
   $('#deviceView').classList.add('hidden');
-  $('#roleBadge').textContent = 'Mon appareil';
-  $('#roleBadge').classList.remove('hidden');
   $('#deviceName').classList.add('hidden');
   $('#forgetBtn').classList.add('hidden');
-  updateOptionsUi();
 }
 
 function showDeviceView() {
   $('#pairView').classList.add('hidden');
+  $('#connectView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
   $('#hostView').classList.add('hidden');
   $('#deviceView').classList.remove('hidden');
-  $('#roleBadge').textContent = 'Connecté';
-  $('#roleBadge').classList.remove('hidden');
-  $('#deviceName').textContent = me ? `${me.name} · ${me.model}` : '';
+  const deviceLabel = me ? (me.name === me.model ? me.name : `${me.name} · ${me.model}`) : '';
+  $('#deviceName').textContent = deviceLabel;
   $('#deviceName').classList.remove('hidden');
   $('#forgetBtn').classList.remove('hidden');
-  updateOptionsUi();
+}
+
+function syncHostView() {
+  if (role !== 'host') return;
+  if (!$('#pairView').classList.contains('hidden')) return;
+  if (devices.length > 0) showHostView();
+  else showConnectView();
 }
 
 async function pairDevice({ code, token: inviteToken } = {}) {
@@ -527,7 +526,7 @@ async function pairDevice({ code, token: inviteToken } = {}) {
     body: JSON.stringify({
       code,
       token: inviteToken,
-      name: ($('#nameInput').value || '').trim() || guessName(),
+      name: detectModel(),
       model: detectModel(),
     }),
   });
@@ -569,10 +568,10 @@ async function init() {
       if (bootNotice) showToast(bootNotice, 'bad');
       return;
     }
-    showHostView();
     setStatus('online', 'Serveur connecté');
     await restoreInboxFolder();
     await loadHost();
+    syncHostView();
     connectEvents();
     if (bootNotice) showToast(bootNotice, 'bad');
   } catch (error) {
@@ -616,6 +615,7 @@ async function refreshData() {
     renderDevices();
     updateInboxUi();
     queuePersistReceived();
+    syncHostView();
     return;
   }
   if (role === 'device') {
@@ -641,17 +641,22 @@ async function loadInvite({ base = '' } = {}) {
 function renderInvite() {
   if (!invite) return;
   $('#pairCode').textContent = invite.code;
+  const landingCode = $('#landingPairCode');
+  if (landingCode) landingCode.textContent = invite.code;
   $('#joinUrl').value = invite.joinUrl;
   $('#inviteExpiry').textContent = 'Ce code est propre à cet appareil et reste le même.';
-  const image = $('#inviteQr');
-  const wrap = image.parentElement;
-  if (invite.qr) {
-    image.src = invite.qr;
-    wrap.classList.remove('hidden');
-  } else {
-    image.removeAttribute('src');
-    wrap.classList.add('hidden');
+  const images = [$('#inviteQr'), $('#landingQr')].filter(Boolean);
+  for (const image of images) {
+    if (invite.qr) {
+      image.src = invite.qr;
+      image.parentElement.classList.remove('hidden');
+    } else {
+      image.removeAttribute('src');
+      image.parentElement.classList.add('hidden');
+    }
   }
+  const landingUrl = $('#landingJoinUrl');
+  if (landingUrl && !landingUrl.matches(':focus')) landingUrl.value = invite.joinUrl;
   const baseInput = $('#publicBase');
   if (!baseInput.matches(':focus')) baseInput.value = invite.base || '';
 }
@@ -680,7 +685,7 @@ function renderTargets() {
   for (const device of devices) {
     const option = document.createElement('option');
     option.value = device.id;
-    option.textContent = `${device.name} · ${device.model}`;
+    option.textContent = device.name === device.model ? device.name : `${device.name} · ${device.model}`;
     select.append(option);
   }
   select.value = [...select.options].some((option) => option.value === current) ? current : 'all';
@@ -702,20 +707,14 @@ function renderReceived() {
     const name = document.createElement('div');
     name.className = 'file-name';
     name.textContent = file.name;
+    const downloaded = localAutoSave || savedIds.has(file.id);
+    const status = phoneClient ? 'Reçu' : downloaded ? 'Enregistré' : 'En attente';
     const meta = document.createElement('div');
     meta.className = 'file-meta';
-    meta.textContent = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName}`;
+    meta.textContent = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName} · ${status}`;
     main.append(name, meta);
 
-    const badge = document.createElement('span');
-    badge.className = 'pill';
-    const downloaded = localAutoSave || savedIds.has(file.id);
-    const receivedOnPhone = phoneClient;
-    badge.textContent = receivedOnPhone ? 'Reçu' : downloaded ? 'Enregistré' : 'En attente';
-    badge.classList.toggle('pending', !downloaded && !receivedOnPhone);
-    badge.classList.toggle('sent', receivedOnPhone);
-
-    item.append(main, badge);
+    item.append(main);
 
     if (phoneClient) {
       let action;
@@ -880,14 +879,10 @@ function renderHistory() {
     name.textContent = file.name;
     const meta = document.createElement('div');
     meta.className = 'file-meta';
-    meta.textContent = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · Vers l’autre appareil`;
+    meta.textContent = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · Vers l’autre appareil · Envoyé`;
     main.append(name, meta);
 
-    const badge = document.createElement('span');
-    badge.className = 'pill sent';
-    badge.textContent = 'Envoyé';
-
-    item.append(main, badge);
+    item.append(main);
     list.append(item);
   }
 }
@@ -908,7 +903,10 @@ function renderDevices() {
     title.textContent = device.name;
     const meta = document.createElement('div');
     meta.className = 'device-meta';
-    meta.textContent = `${device.model} · ${formatDate(device.lastSeenAt)}`;
+    meta.textContent =
+      device.model && device.model !== device.name
+        ? `${device.model} · ${formatDate(device.lastSeenAt)}`
+        : formatDate(device.lastSeenAt);
     main.append(title, meta);
 
     const button = document.createElement('button');
@@ -1105,20 +1103,35 @@ function bindUi() {
     }
   });
 
-  $('#optionsBtn').addEventListener('click', openOptionsDialog);
-  $('#closeOptions').addEventListener('click', closeOptionsDialog);
-  $('#connectPhoneOption').addEventListener('click', () => {
-    closeOptionsDialog();
-    showPairView();
+  $('#connectForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const code = $('#connectCodeInput').value.trim();
+    const error = $('#connectError');
+    if (!/^\d{6}$/.test(code)) {
+      error.textContent = 'Le code doit contenir 6 chiffres.';
+      error.classList.remove('hidden');
+      return;
+    }
+    try {
+      await pairDevice({ code });
+      stripUrlParams(['pair']);
+    } catch (pairError) {
+      error.textContent = pairError.message;
+      error.classList.remove('hidden');
+    }
   });
-  $('#hostModeOption').addEventListener('click', () => {
-    closeOptionsDialog();
-    leaveDeviceSession();
+
+  $('#copyLandingJoinUrl').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('#landingJoinUrl').value);
+      showToast('Lien copié.');
+    } catch {
+      $('#landingJoinUrl').select();
+      document.execCommand('copy');
+      showToast('Lien copié.');
+    }
   });
-  $('#forgetOption').addEventListener('click', () => {
-    closeOptionsDialog();
-    leaveDeviceSession();
-  });
+
   $('#pairBackBtn').addEventListener('click', () => {
     if (token) leaveDeviceSession();
     else reloadAsHost();
