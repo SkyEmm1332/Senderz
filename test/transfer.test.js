@@ -193,6 +193,67 @@ test('la progression de transfert est diffusée au destinataire', async () => {
   assert.equal(transfer.percent, 100);
 });
 
+test('le destinataire reçoit l’état récent après une connexion tardive', async () => {
+  const hostHeaders = { 'x-senderz-device': 'late-progress-host' };
+  const invite = await json('/api/invite', {
+    method: 'POST',
+    headers: { ...hostHeaders, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const pair = await json('/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      code: invite.data.code,
+      name: 'Téléphone tardif',
+      model: 'Test',
+    }),
+  });
+
+  const upload = await fetch(`${base}/api/files?name=late.txt`, {
+    method: 'POST',
+    headers: authHeaders(pair.data.token, { 'Content-Type': 'application/octet-stream' }),
+    body: Buffer.from('progression déjà terminée'),
+  });
+  assert.equal(upload.status, 201);
+
+  const controller = new AbortController();
+  const events = await fetch(`${base}/api/events?device=late-progress-host`, {
+    signal: controller.signal,
+  });
+  assert.equal(events.status, 200);
+  const reader = events.body.getReader();
+
+  const transferEvent = (async () => {
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split('\n\n');
+      buffer = blocks.pop();
+      for (const block of blocks) {
+        if (!block.startsWith('event: transfer')) continue;
+        const data = block
+          .split('\n')
+          .find((line) => line.startsWith('data: '))
+          ?.slice(6);
+        if (!data) continue;
+        const transfer = JSON.parse(data);
+        if (transfer.direction === 'toPc' && transfer.status === 'done') return transfer;
+      }
+    }
+    throw new Error('Événement de transfert récent manquant');
+  })();
+
+  const transfer = await transferEvent;
+  controller.abort();
+  assert.equal(transfer.name, 'late.txt');
+  assert.equal(transfer.percent, 100);
+});
+
 test('les noms dangereux restent dans le dossier de réception', async () => {
   const invite = await json('/api/invite', {
     method: 'POST',

@@ -62,6 +62,8 @@ let devicesLoaded = false;
 let previousDeviceCount = 0;
 let persistChain = Promise.resolve();
 let savedIds = loadSavedIds();
+let announcedFileIds = new Set();
+let filesInitialized = false;
 let pollTimer = null;
 let reloading = false;
 let leaving = false;
@@ -398,6 +400,7 @@ async function loadHost() {
   localAutoSave = Boolean(info.localAutoSave);
   devices = devicesData.devices;
   files = filesData.files;
+  announceNewReceivedFiles(files);
   renderTargets();
   renderReceived();
   renderDevices();
@@ -414,6 +417,7 @@ async function refreshData() {
     ]);
     devices = devicesData.devices;
     files = filesData.files;
+    announceNewReceivedFiles(files);
     renderTargets();
     renderReceived();
     renderDevices();
@@ -428,6 +432,7 @@ async function refreshData() {
       api('/api/devices'),
     ]);
     files = data.files || [];
+    announceNewReceivedFiles(files);
     sentHistory = data.history || [];
     devices = devicesData.devices || [];
     renderRemoteFiles();
@@ -835,6 +840,34 @@ function canReceiveTransfer(data) {
   return false;
 }
 
+function announceNewReceivedFiles(incoming) {
+  const received = incoming.filter((file) =>
+    canReceiveTransfer({
+      id: file.id,
+      direction: file.direction,
+      targetDeviceId: file.targetDeviceId,
+    }),
+  );
+  if (!filesInitialized) {
+    for (const file of received) announcedFileIds.add(file.id);
+    filesInitialized = true;
+    return;
+  }
+  for (const file of received) {
+    if (announcedFileIds.has(file.id)) continue;
+    announcedFileIds.add(file.id);
+    renderIncomingTransfer({
+      id: file.id,
+      fileId: file.id,
+      name: file.name,
+      direction: file.direction,
+      targetDeviceId: file.targetDeviceId,
+      status: 'done',
+      percent: 100,
+    });
+  }
+}
+
 function hideIncomingTransfer(delay = 0) {
   clearTimeout(incomingTransferTimer);
   incomingTransferTimer = setTimeout(() => {
@@ -845,6 +878,7 @@ function hideIncomingTransfer(delay = 0) {
 
 function renderIncomingTransfer(data) {
   if (!canReceiveTransfer(data)) return;
+  if (data.fileId) announcedFileIds.add(data.fileId);
   clearTimeout(incomingTransferTimer);
   const box = $('#incomingTransfer');
   const label = $('#incomingTransferLabel');

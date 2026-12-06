@@ -1,4 +1,16 @@
 const clients = new Set();
+const recentTransfers = new Map();
+const RECENT_TRANSFER_TTL_MS = 8000;
+const MAX_RECENT_TRANSFERS = 200;
+
+function pruneRecentTransfers(now = Date.now()) {
+  for (const [id, entry] of recentTransfers) {
+    if (now - entry.updatedAt > RECENT_TRANSFER_TTL_MS) recentTransfers.delete(id);
+  }
+  while (recentTransfers.size > MAX_RECENT_TRANSFERS) {
+    recentTransfers.delete(recentTransfers.keys().next().value);
+  }
+}
 
 function writeEvent(client, event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -35,6 +47,11 @@ export function addEventClient(req, res, roomId) {
   const client = { res, heartbeat, roomId };
   clients.add(client);
 
+  pruneRecentTransfers();
+  for (const entry of recentTransfers.values()) {
+    if (entry.roomId === roomId) writeEvent(client, 'transfer', entry.transfer);
+  }
+
   req.on('close', () => {
     clearInterval(heartbeat);
     clients.delete(client);
@@ -47,6 +64,9 @@ export function broadcastRefresh(reason = 'change', roomId = null) {
 
 export function broadcastTransfer(roomId, transfer) {
   broadcast('transfer', transfer, roomId);
+  if (!transfer || !transfer.id) return;
+  recentTransfers.set(transfer.id, { roomId, transfer, updatedAt: Date.now() });
+  pruneRecentTransfers();
 }
 
 export function closeEvents() {
@@ -55,4 +75,5 @@ export function closeEvents() {
     client.res.end();
   }
   clients.clear();
+  recentTransfers.clear();
 }
