@@ -468,6 +468,7 @@ function formatDate(value) {
 }
 
 function showPairView(message = '') {
+  document.body.classList.add('pairing-page');
   $('#appView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
   $('#pairView').classList.remove('hidden');
@@ -483,6 +484,7 @@ function showPairView(message = '') {
 }
 
 function showConnectView() {
+  document.body.classList.add('pairing-page');
   $('#pairView').classList.add('hidden');
   $('#appView').classList.add('hidden');
   $('#connectView').classList.remove('hidden');
@@ -491,6 +493,7 @@ function showConnectView() {
 }
 
 function showHostView() {
+  document.body.classList.remove('pairing-page');
   $('#pairView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
@@ -501,6 +504,7 @@ function showHostView() {
 }
 
 function showDeviceView() {
+  document.body.classList.remove('pairing-page');
   $('#pairView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
@@ -1144,6 +1148,24 @@ function bindUi() {
       document.execCommand('copy');
       showToast('Lien copié.');
     }
+  });
+
+  $('#copyLandingPairCode').addEventListener('click', async () => {
+    const code = $('#landingPairCode').textContent.trim();
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      const area = document.createElement('textarea');
+      area.value = code;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.append(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    showToast('Code copié.');
   });
 
   $('#pairBackBtn').addEventListener('click', () => {

@@ -28,24 +28,31 @@
       <main>
         <section id="connectView" class="connect-view hidden">
           <div class="card connect-card">
-            <p class="eyebrow">Connexion</p>
-            <h1>Connecter un appareil</h1>
-            <p class="muted">
-              Scanne ce code QR avec l’autre appareil, ou partage-lui le lien d’appairage.
-            </p>
+            <div class="connect-head">
+              <p class="eyebrow">Connexion</p>
+              <h1>Connecter un appareil</h1>
+              <p class="muted">
+                Scanne ce code QR avec l’autre appareil, ou partage-lui le lien d’appairage.
+              </p>
+            </div>
             <div class="qr-wrap">
               <img id="landingQr" alt="QR code de connexion Senderz" />
             </div>
-            <label class="field compact">
+            <label class="field compact link-field">
               <span>Lien d’appairage</span>
               <div class="input-action">
                 <input id="landingJoinUrl" readonly />
                 <button class="ghost small" id="copyLandingJoinUrl" type="button">Copier</button>
               </div>
             </label>
-            <div class="landing-code">
-              <span>Code d’appairage à donner</span>
-              <strong id="landingPairCode">------</strong>
+            <div class="field compact code-field">
+              <span>Code d’appairage</span>
+              <div class="input-action">
+                <div class="landing-code">
+                  <strong id="landingPairCode">------</strong>
+                </div>
+                <button class="ghost small" id="copyLandingPairCode" type="button">Copier</button>
+              </div>
             </div>
             <div class="or-divider"><span>ou</span></div>
             <form id="connectForm" class="stack">
