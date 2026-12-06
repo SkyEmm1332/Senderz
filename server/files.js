@@ -137,6 +137,18 @@ export function listFiles(actor) {
   return visible.map((file) => publicFile(file, { includePath: actor.role === 'host' }));
 }
 
+export function listSentFiles(actor) {
+  if (actor.role !== 'device') return [];
+  return availableFiles()
+    .filter(
+      (file) =>
+        (file.roomId || 'default') === actor.roomId &&
+        file.direction === 'toPc' &&
+        file.ownerDeviceId === actor.device.id,
+    )
+    .map((file) => publicFile(file));
+}
+
 export function canAccessFile(file, actor) {
   if (!file) return false;
   if ((file.roomId || 'default') !== actor.roomId) return false;

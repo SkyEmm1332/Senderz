@@ -115,7 +115,10 @@ button {
 .topbar-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 10px;
+  min-width: 0;
   margin-left: auto;
 }
 
@@ -233,6 +236,21 @@ h2 {
   color: #fde68a;
 }
 
+.pill.sent {
+  border-color: rgba(74, 222, 128, 0.35);
+  color: var(--accent);
+}
+
+.send-warning {
+  margin: 0 0 14px;
+  padding: 11px 12px;
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  border-radius: 10px;
+  color: #fde68a;
+  background: rgba(250, 204, 21, 0.08);
+  font-size: 0.82rem;
+}
+
 .muted {
   color: var(--muted);
 }
@@ -346,10 +364,19 @@ select:focus {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
   gap: 16px;
+  min-width: 0;
 }
 
 .layout.two-columns {
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+}
+
+.layout > * {
+  min-width: 0;
+}
+
+.history-card {
+  grid-column: 1 / -1;
 }
 
 .card-head {
@@ -374,6 +401,7 @@ select:focus {
 .device-list {
   display: grid;
   gap: 8px;
+  min-width: 0;
   margin: 16px 0 0;
   padding: 0;
   list-style: none;
@@ -384,6 +412,8 @@ select:focus {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
   padding: 11px 12px;
   border: 1px solid var(--line);
   border-radius: 11px;
@@ -394,6 +424,7 @@ select:focus {
 .device-main {
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .file-name,
@@ -445,6 +476,16 @@ select:focus {
 .dropzone.dragover {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+.dropzone.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dropzone.is-disabled:hover {
+  border-color: var(--line);
+  background: transparent;
 }
 
 .dropzone strong {
@@ -606,8 +647,14 @@ progress::-moz-progress-bar {
     width: 100%;
   }
 
+  .topbar-right {
+    width: 100%;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+
   .device-name {
-    max-width: 130px;
+    max-width: min(130px, 38vw);
   }
 
   main {

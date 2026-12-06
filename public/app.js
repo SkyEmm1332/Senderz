@@ -50,6 +50,7 @@ let token = localStorage.getItem(TOKEN_KEY) || '';
 let role = null;
 let me = null;
 let files = [];
+let sentHistory = [];
 let devices = [];
 let invite = null;
 let info = null;
@@ -619,8 +620,10 @@ async function refreshData() {
   }
   if (role === 'device') {
     const data = await api('/api/files');
-    files = data.files;
+    files = data.files || [];
+    sentHistory = data.history || [];
     renderRemoteFiles();
+    renderHistory();
   }
 }
 
@@ -653,6 +656,19 @@ function renderInvite() {
   if (!baseInput.matches(':focus')) baseInput.value = invite.base || '';
 }
 
+function updateSendAvailability() {
+  const hasDevices = devices.length > 0;
+  const select = $('#targetSelect');
+  const input = $('#hostFileInput');
+  const zone = $('#hostDrop');
+  const warning = $('#hostSendWarning');
+  if (!select || !input || !zone || !warning) return;
+  select.disabled = !hasDevices;
+  input.disabled = !hasDevices;
+  zone.classList.toggle('is-disabled', !hasDevices);
+  warning.classList.toggle('hidden', hasDevices);
+}
+
 function renderTargets() {
   const select = $('#targetSelect');
   const current = select.value || 'all';
@@ -668,6 +684,7 @@ function renderTargets() {
     select.append(option);
   }
   select.value = [...select.options].some((option) => option.value === current) ? current : 'all';
+  updateSendAvailability();
 }
 
 function renderReceived() {
@@ -692,11 +709,31 @@ function renderReceived() {
 
     const badge = document.createElement('span');
     badge.className = 'pill';
-    const saved = localAutoSave || savedIds.has(file.id);
-    badge.textContent = saved ? 'Enregistré' : 'En attente';
-    badge.classList.toggle('pending', !saved);
+    const downloaded = localAutoSave || savedIds.has(file.id);
+    const receivedOnPhone = phoneClient;
+    badge.textContent = receivedOnPhone ? 'Reçu' : downloaded ? 'Enregistré' : 'En attente';
+    badge.classList.toggle('pending', !downloaded && !receivedOnPhone);
+    badge.classList.toggle('sent', receivedOnPhone);
 
     item.append(main, badge);
+
+    if (phoneClient) {
+      let action;
+      if (iosClient && isMediaFile(file)) {
+        action = document.createElement('button');
+        action.type = 'button';
+        action.textContent = 'Dans Photos';
+        action.addEventListener('click', () => saveMediaToPhotos(file, action));
+      } else {
+        action = document.createElement('a');
+        action.textContent = iosClient ? 'Dans Fichiers' : 'Télécharger';
+        action.href = fileDownloadUrl(file);
+        action.setAttribute('download', file.name);
+      }
+      action.className = 'download small';
+      item.append(action);
+    }
+
     list.append(item);
   }
 }
@@ -822,6 +859,35 @@ function renderRemoteFiles() {
     }
 
     item.append(main, action);
+    list.append(item);
+  }
+}
+
+function renderHistory() {
+  const list = $('#historyList');
+  const empty = $('#historyEmpty');
+  if (!list || !empty) return;
+  list.innerHTML = '';
+  empty.classList.toggle('hidden', sentHistory.length > 0);
+  for (const file of sentHistory) {
+    const item = document.createElement('li');
+    item.className = 'file-item';
+
+    const main = document.createElement('div');
+    main.className = 'file-main';
+    const name = document.createElement('div');
+    name.className = 'file-name';
+    name.textContent = file.name;
+    const meta = document.createElement('div');
+    meta.className = 'file-meta';
+    meta.textContent = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · Vers l’autre appareil`;
+    main.append(name, meta);
+
+    const badge = document.createElement('span');
+    badge.className = 'pill sent';
+    badge.textContent = 'Envoyé';
+
+    item.append(main, badge);
     list.append(item);
   }
 }
@@ -967,6 +1033,10 @@ async function sendFiles(fileList, { prefix, target }) {
   if (uploading) return;
   const selected = [...fileList];
   if (!selected.length) return;
+  if (role === 'host' && devices.length === 0) {
+    showToast('Aucun appareil appairé. Connecte d’abord un téléphone.', 'bad');
+    return;
+  }
   uploading = true;
   try {
     for (let index = 0; index < selected.length; index += 1) {

@@ -97,6 +97,9 @@
                     <option value="all">Tous les appareils</option>
                   </select>
                 </label>
+                <p class="send-warning hidden" id="hostSendWarning">
+                  Aucun appareil connecté. Appaire d’abord un téléphone pour pouvoir envoyer.
+                </p>
                 <label class="dropzone" for="hostFileInput" id="hostDrop">
                   <span class="drop-icon" aria-hidden="true">↑</span>
                   <strong>Choisir des fichiers</strong>
@@ -191,6 +194,19 @@
                 <ul class="file-list" id="remoteList"></ul>
                 <p class="empty hidden" id="remoteEmpty">
                   Aucun fichier envoyé par l’autre appareil pour le moment.
+                </p>
+              </section>
+
+              <section class="card history-card">
+                <div class="card-head">
+                  <div>
+                    <p class="eyebrow">Historique</p>
+                    <h2>Fichiers envoyés</h2>
+                  </div>
+                </div>
+                <ul class="file-list" id="historyList"></ul>
+                <p class="empty hidden" id="historyEmpty">
+                  Aucun fichier envoyé pour le moment.
                 </p>
               </section>
             </div>

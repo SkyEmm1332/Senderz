@@ -97,6 +97,8 @@ test('appairage puis transfert téléphone vers PC', async (t) => {
 
   const deviceFiles = await json('/api/files', { headers: authHeaders(deviceToken) });
   assert.equal(deviceFiles.data.files.length, 0);
+  assert.equal(deviceFiles.data.history.length, 1);
+  assert.equal(deviceFiles.data.history[0].name, 'bonjour.txt');
 
   const toPhone = await fetch(`${base}/api/files?name=depuis-pc.txt&target=${deviceId}`, {
     method: 'POST',
@@ -271,6 +273,20 @@ test('un appareil peut quitter sa connexion et disparaît de l’hôte', async (
     headers: authHeaders(pair.data.token),
   });
   assert.equal(sessionAfter.response.status, 401);
+});
+
+test('l’hôte ne peut pas envoyer sans appareil appairé', async () => {
+  const response = await fetch(`${base}/api/files?name=perdu.txt`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'x-senderz-device': 'hote-sans-appareil',
+    },
+    body: Buffer.from('personne ne le recevra'),
+  });
+  const data = await response.json();
+  assert.equal(response.status, 400);
+  assert.equal(data.error, 'Aucun appareil appairé');
 });
 
 test('un code d’appairage invalide est refusé', async () => {

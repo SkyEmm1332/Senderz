@@ -12,7 +12,7 @@ import {
   resolveActor,
 } from './auth.js';
 import { addEventClient, broadcastRefresh } from './events.js';
-import { canAccessFile, getFile, listFiles, saveUpload } from './files.js';
+import { canAccessFile, getFile, listFiles, listSentFiles, saveUpload } from './files.js';
 import { findInvite, getInvite } from './pairing.js';
 import { isLocalHostname, lanUrls, normalizeBase, requestOrigin } from './network.js';
 
@@ -152,7 +152,9 @@ export function createApp() {
   });
 
   app.get('/api/files', requireActor, (req, res) => {
-    res.json({ role: req.actor.role, files: listFiles(req.actor) });
+    const payload = { role: req.actor.role, files: listFiles(req.actor) };
+    if (req.actor.role === 'device') payload.history = listSentFiles(req.actor);
+    res.json(payload);
   });
 
   app.post('/api/files', requireActor, async (req, res, next) => {
@@ -169,6 +171,10 @@ export function createApp() {
 
     if (req.actor.role === 'host') {
       direction = 'toPhone';
+      const availableDevices = listDevices(req.actor.roomId);
+      if (!availableDevices.length) {
+        return res.status(400).json({ error: 'Aucun appareil appairé' });
+      }
       const target = String(req.query.target || '').trim();
       if (target && target !== 'all') {
         if (!getDevice(target, req.actor.roomId)) {
