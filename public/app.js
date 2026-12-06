@@ -619,11 +619,16 @@ async function refreshData() {
     return;
   }
   if (role === 'device') {
-    const data = await api('/api/files');
+    const [data, devicesData] = await Promise.all([
+      api('/api/files'),
+      api('/api/devices'),
+    ]);
     files = data.files || [];
     sentHistory = data.history || [];
+    devices = devicesData.devices || [];
     renderRemoteFiles();
     renderHistory();
+    renderDevices();
   }
 }
 
@@ -887,9 +892,8 @@ function renderHistory() {
   }
 }
 
-function renderDevices() {
-  const list = $('#deviceList');
-  const empty = $('#devicesEmpty');
+function renderDeviceList(list, empty, { revoke = false, markCurrent = false } = {}) {
+  if (!list || !empty) return;
   list.innerHTML = '';
   empty.classList.toggle('hidden', devices.length > 0);
   for (const device of devices) {
@@ -900,7 +904,8 @@ function renderDevices() {
     main.className = 'device-main';
     const title = document.createElement('div');
     title.className = 'device-title';
-    title.textContent = device.name;
+    const current = markCurrent && me && device.id === me.id;
+    title.textContent = current ? `${device.name} (vous)` : device.name;
     const meta = document.createElement('div');
     meta.className = 'device-meta';
     meta.textContent =
@@ -909,23 +914,32 @@ function renderDevices() {
         : formatDate(device.lastSeenAt);
     main.append(title, meta);
 
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'danger small';
-    button.textContent = 'Révoquer';
-    button.addEventListener('click', async () => {
-      try {
-        await api(`/api/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' });
-        await refreshData();
-        showToast('Appareil révoqué.');
-      } catch (error) {
-        showToast(error.message, 'bad');
-      }
-    });
+    item.append(main);
 
-    item.append(main, button);
+    if (revoke) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'danger small';
+      button.textContent = 'Révoquer';
+      button.addEventListener('click', async () => {
+        try {
+          await api(`/api/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' });
+          await refreshData();
+          showToast('Appareil révoqué.');
+        } catch (error) {
+          showToast(error.message, 'bad');
+        }
+      });
+      item.append(button);
+    }
+
     list.append(item);
   }
+}
+
+function renderDevices() {
+  renderDeviceList($('#deviceList'), $('#devicesEmpty'), { revoke: true });
+  renderDeviceList($('#devicePeerList'), $('#devicePeersEmpty'), { markCurrent: true });
 
   if (!devicesLoaded) {
     devicesLoaded = true;

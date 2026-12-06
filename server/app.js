@@ -139,7 +139,7 @@ export function createApp() {
     return res.status(201).json({ device: created.device, token: created.token });
   });
 
-  app.get('/api/devices', requireHost, (req, res) => {
+  app.get('/api/devices', requireActor, (req, res) => {
     res.json({ devices: listDevices(req.actor.roomId) });
   });
 
