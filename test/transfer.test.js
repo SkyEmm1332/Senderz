@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -252,6 +252,103 @@ test('le destinataire reçoit l’état récent après une connexion tardive', a
   controller.abort();
   assert.equal(transfer.name, 'late.txt');
   assert.equal(transfer.percent, 100);
+});
+
+test('le téléchargement commence avant la fin de l’envoi', async () => {
+  const hostHeaders = { 'x-senderz-device': 'live-download-host' };
+  const invite = await json('/api/invite', {
+    method: 'POST',
+    headers: { ...hostHeaders, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const pair = await json('/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone direct', model: 'Test' }),
+  });
+
+  const controller = new AbortController();
+  const events = await fetch(`${base}/api/events?device=live-download-host`, {
+    signal: controller.signal,
+  });
+  const reader = events.body.getReader();
+  const size = 1024 * 1024;
+  const chunk = 32 * 1024;
+  let uploadFinished = false;
+
+  const upload = new Promise((resolve, reject) => {
+    const req = httpRequest(
+      `${base}/api/files?name=direct.bin`,
+      {
+        method: 'POST',
+        headers: authHeaders(pair.data.token, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(size),
+        }),
+      },
+      (response) => {
+        response.resume();
+        response.on('end', () => {
+          uploadFinished = true;
+          resolve(response.statusCode);
+        });
+      },
+    );
+    req.on('error', reject);
+    let sent = 0;
+    const timer = setInterval(() => {
+      if (sent >= size) {
+        clearInterval(timer);
+        req.end();
+        return;
+      }
+      req.write(Buffer.alloc(Math.min(chunk, size - sent), 3));
+      sent += chunk;
+    }, 20);
+  });
+
+  let transferId = null;
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const deadline = Date.now() + 5000;
+  while (!transferId && Date.now() < deadline) {
+    const { value } = await reader.read();
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop();
+    for (const block of blocks) {
+      if (!block.startsWith('event: transfer')) continue;
+      const data = block
+        .split('\n')
+        .find((line) => line.startsWith('data: '))
+        ?.slice(6);
+      if (!data) continue;
+      const transfer = JSON.parse(data);
+      if (transfer.direction === 'toPc' && transfer.fileId) transferId = transfer.fileId;
+    }
+  }
+  assert.ok(transferId, 'identifiant du transfert attendu');
+  assert.equal(uploadFinished, false);
+
+  const download = await fetch(
+    `${base}/api/files/${encodeURIComponent(transferId)}/download?device=live-download-host`,
+  );
+  assert.equal(download.status, 200);
+  assert.equal(Number(download.headers.get('content-length')), size);
+  const downloadReader = download.body.getReader();
+  const first = await downloadReader.read();
+  assert.ok(first.value?.length > 0);
+  assert.equal(uploadFinished, false, 'les premiers octets arrivent avant la fin de l’envoi');
+
+  let received = first.value.length;
+  while (true) {
+    const { value, done } = await downloadReader.read();
+    if (done) break;
+    received += value.length;
+  }
+  assert.equal(received, size);
+  assert.equal(await upload, 201);
+  controller.abort();
 });
 
 test('les noms dangereux restent dans le dossier de réception', async () => {

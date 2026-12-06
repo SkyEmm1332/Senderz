@@ -62,6 +62,7 @@ let devicesLoaded = false;
 let previousDeviceCount = 0;
 let persistChain = Promise.resolve();
 let savedIds = loadSavedIds();
+let liveDownloadIds = new Set();
 let announcedFileIds = new Set();
 let filesInitialized = false;
 let pollTimer = null;
@@ -138,7 +139,10 @@ function updateInboxUi() {
 async function persistReceivedFiles() {
   if (role !== 'host' || localAutoSave || savingFiles) return;
 
-  const pending = files.filter((file) => file.direction === 'toPc' && !savedIds.has(file.id));
+  const pending = files.filter(
+    (file) =>
+      file.direction === 'toPc' && !savedIds.has(file.id) && !liveDownloadIds.has(file.id),
+  );
   if (!pending.length) return;
 
   savingFiles = true;
@@ -879,6 +883,22 @@ function hideIncomingTransfer(delay = 0) {
 function renderIncomingTransfer(data) {
   if (!canReceiveTransfer(data)) return;
   if (data.fileId) announcedFileIds.add(data.fileId);
+  if (
+    role === 'host' &&
+    !localAutoSave &&
+    data.status === 'uploading' &&
+    data.direction === 'toPc' &&
+    data.id &&
+    !liveDownloadIds.has(data.id)
+  ) {
+    liveDownloadIds.add(data.id);
+    triggerFileDownload({ id: data.id, name: data.name });
+  }
+  if (data.status === 'done' && data.fileId && liveDownloadIds.has(data.fileId)) {
+    savedIds.add(data.fileId);
+    rememberSavedIds();
+  }
+  if (data.status === 'error' && data.id) liveDownloadIds.delete(data.id);
   clearTimeout(incomingTransferTimer);
   const box = $('#incomingTransfer');
   const label = $('#incomingTransferLabel');

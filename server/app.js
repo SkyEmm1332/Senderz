@@ -7,7 +7,16 @@ import { BROWSER_SAVE, INBOX_DIR, MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } 
 import { createDevice, getDevice, hostDevice, listDevices, revokeDevice } from './devices.js';
 import { clientIp, requireActor, requireHost, resolveActor } from './auth.js';
 import { addEventClient, broadcastRefresh, broadcastTransfer } from './events.js';
-import { canAccessFile, getFile, listFiles, listSentFiles, saveUpload } from './files.js';
+import {
+  canAccessFile,
+  canAccessPending,
+  createLiveReadStream,
+  getFile,
+  getPendingUpload,
+  listFiles,
+  listSentFiles,
+  saveUpload,
+} from './files.js';
 import { findInvite, getInvite } from './pairing.js';
 import { isLocalHostname, lanUrls, normalizeBase, requestOrigin } from './network.js';
 
@@ -205,16 +214,21 @@ export function createApp() {
       broadcastTransfer(roomId, { ...transfer, loaded, percent });
     };
 
-    sendProgress(0, true);
     try {
       const file = await saveUpload({
+        id: transfer.id,
         stream: req,
         name,
         direction,
         owner,
         targetDeviceId,
         roomId,
+        expectedSize: contentLength,
         onProgress: sendProgress,
+        onStart: (pending) => {
+          transfer.fileId = pending.id;
+          sendProgress(0, true);
+        },
       });
       broadcastTransfer(roomId, {
         ...transfer,
@@ -237,6 +251,22 @@ export function createApp() {
   });
 
   app.get('/api/files/:id/download', requireActor, (req, res, next) => {
+    const pending = getPendingUpload(req.params.id);
+    if (pending) {
+      if (!canAccessPending(pending, req.actor)) {
+        return res.status(404).json({ error: 'Fichier introuvable' });
+      }
+      res.attachment(pending.filename);
+      if (pending.expectedSize) res.setHeader('Content-Length', String(pending.expectedSize));
+      const stream = createLiveReadStream(pending);
+      res.on('close', () => stream.destroy());
+      stream.on('error', (error) => {
+        if (!res.headersSent) next(error);
+        else res.destroy(error);
+      });
+      return stream.pipe(res);
+    }
+
     const file = getFile(req.params.id);
     if (!file || !canAccessFile(file, req.actor) || !fs.existsSync(file.storedPath)) {
       return res.status(404).json({ error: 'Fichier introuvable' });
