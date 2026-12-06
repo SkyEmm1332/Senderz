@@ -43,6 +43,20 @@ export function listDevices(roomId = DEFAULT_ROOM) {
     .sort((a, b) => new Date(b.lastSeenAt) - new Date(a.lastSeenAt));
 }
 
+export function hostDevice(roomId = DEFAULT_ROOM) {
+  const now = new Date().toISOString();
+  const model =
+    process.platform === 'win32' ? 'PC Windows' : process.platform === 'darwin' ? 'Mac' : 'PC Linux';
+  return {
+    id: `host:${roomId}`,
+    name: 'Ordinateur',
+    model,
+    createdAt: now,
+    lastSeenAt: now,
+    isHost: true,
+  };
+}
+
 export function getDevice(id, roomId = null) {
   return (
     devices.find(

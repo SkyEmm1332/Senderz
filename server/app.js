@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import { INBOX_DIR, MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
-import { createDevice, getDevice, listDevices, revokeDevice } from './devices.js';
+import { createDevice, getDevice, hostDevice, listDevices, revokeDevice } from './devices.js';
 import {
   clientIp,
   isLoopback,
@@ -140,7 +140,9 @@ export function createApp() {
   });
 
   app.get('/api/devices', requireActor, (req, res) => {
-    res.json({ devices: listDevices(req.actor.roomId) });
+    const devices = listDevices(req.actor.roomId);
+    if (req.actor.role === 'device') devices.unshift(hostDevice(req.actor.roomId));
+    res.json({ devices });
   });
 
   app.delete('/api/devices/:id', requireHost, (req, res) => {

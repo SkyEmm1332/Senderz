@@ -84,6 +84,7 @@ test('appairage puis transfert téléphone vers PC', async (t) => {
   const deviceDevices = await json('/api/devices', { headers: authHeaders(deviceToken) });
   assert.equal(deviceDevices.response.status, 200);
   assert.ok(deviceDevices.data.devices.some((device) => device.id === deviceId));
+  assert.ok(deviceDevices.data.devices.some((device) => device.isHost && device.name === 'Ordinateur'));
 
   const upload = await fetch(`${base}/api/files?name=bonjour.txt`, {
     method: 'POST',

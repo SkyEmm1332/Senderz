@@ -469,6 +469,7 @@ function formatDate(value) {
 
 function showPairView(message = '') {
   document.body.classList.add('pairing-page');
+  document.body.classList.remove('device-page');
   $('#appView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
   $('#pairView').classList.remove('hidden');
@@ -485,6 +486,7 @@ function showPairView(message = '') {
 
 function showConnectView() {
   document.body.classList.add('pairing-page');
+  document.body.classList.remove('device-page');
   $('#pairView').classList.add('hidden');
   $('#appView').classList.add('hidden');
   $('#connectView').classList.remove('hidden');
@@ -494,6 +496,7 @@ function showConnectView() {
 
 function showHostView() {
   document.body.classList.remove('pairing-page');
+  document.body.classList.remove('device-page');
   $('#pairView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
@@ -505,6 +508,7 @@ function showHostView() {
 
 function showDeviceView() {
   document.body.classList.remove('pairing-page');
+  document.body.classList.add('device-page');
   $('#pairView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
