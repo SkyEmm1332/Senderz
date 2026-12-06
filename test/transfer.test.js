@@ -351,6 +351,104 @@ test('le téléchargement commence avant la fin de l’envoi', async () => {
   controller.abort();
 });
 
+test('le téléphone peut télécharger pendant que l’ordinateur envoie', async () => {
+  const hostHeaders = { 'x-senderz-device': 'live-device-host' };
+  const invite = await json('/api/invite', {
+    method: 'POST',
+    headers: { ...hostHeaders, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const pair = await json('/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone direct', model: 'Test' }),
+  });
+
+  const controller = new AbortController();
+  const events = await fetch(`${base}/api/events?device=live-device-host`, {
+    signal: controller.signal,
+  });
+  const reader = events.body.getReader();
+  const size = 1024 * 1024;
+  const chunk = 32 * 1024;
+  let uploadFinished = false;
+
+  const upload = new Promise((resolve, reject) => {
+    const req = httpRequest(
+      `${base}/api/files?name=vers-telephone.bin&target=${encodeURIComponent(pair.data.device.id)}`,
+      {
+        method: 'POST',
+        headers: {
+          ...hostHeaders,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(size),
+        },
+      },
+      (response) => {
+        response.resume();
+        response.on('end', () => {
+          uploadFinished = true;
+          resolve(response.statusCode);
+        });
+      },
+    );
+    req.on('error', reject);
+    let sent = 0;
+    const timer = setInterval(() => {
+      if (sent >= size) {
+        clearInterval(timer);
+        req.end();
+        return;
+      }
+      req.write(Buffer.alloc(Math.min(chunk, size - sent), 5));
+      sent += chunk;
+    }, 20);
+  });
+
+  let transferId = null;
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const deadline = Date.now() + 5000;
+  while (!transferId && Date.now() < deadline) {
+    const { value } = await reader.read();
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop();
+    for (const block of blocks) {
+      if (!block.startsWith('event: transfer')) continue;
+      const data = block
+        .split('\n')
+        .find((line) => line.startsWith('data: '))
+        ?.slice(6);
+      if (!data) continue;
+      const transfer = JSON.parse(data);
+      if (transfer.direction === 'toPhone' && transfer.fileId) transferId = transfer.fileId;
+    }
+  }
+  assert.ok(transferId, 'identifiant du transfert attendu');
+  assert.equal(uploadFinished, false);
+
+  const download = await fetch(
+    `${base}/api/files/${encodeURIComponent(transferId)}/download?token=${encodeURIComponent(pair.data.token)}`,
+  );
+  assert.equal(download.status, 200);
+  assert.equal(Number(download.headers.get('content-length')), size);
+  const downloadReader = download.body.getReader();
+  const first = await downloadReader.read();
+  assert.ok(first.value?.length > 0);
+  assert.equal(uploadFinished, false, 'le téléphone reçoit des octets avant la fin de l’envoi');
+
+  let received = first.value.length;
+  while (true) {
+    const { value, done } = await downloadReader.read();
+    if (done) break;
+    received += value.length;
+  }
+  assert.equal(received, size);
+  assert.equal(await upload, 201);
+  controller.abort();
+});
+
 test('les noms dangereux restent dans le dossier de réception', async () => {
   const invite = await json('/api/invite', {
     method: 'POST',

@@ -514,7 +514,7 @@ function renderReceived() {
   const list = $('#receivedList');
   const empty = $('#receivedEmpty');
   list.innerHTML = '';
-  empty.classList.toggle('hidden', files.length > 0);
+  empty.classList.toggle('hidden', files.length > 0 || hasActiveIncomingTransfer());
   for (const file of files) {
     const item = document.createElement('li');
     item.className = 'file-item';
@@ -665,7 +665,7 @@ function renderRemoteFiles() {
   const list = $('#remoteList');
   const empty = $('#remoteEmpty');
   list.innerHTML = '';
-  empty.classList.toggle('hidden', files.length > 0);
+  empty.classList.toggle('hidden', files.length > 0 || hasActiveIncomingTransfer());
   for (const file of files) {
     const item = document.createElement('li');
     item.className = 'file-item';
@@ -872,43 +872,66 @@ function announceNewReceivedFiles(incoming) {
   }
 }
 
+function incomingTransferList() {
+  if (role === 'host') return $('#receivedList');
+  if (role === 'device') return $('#remoteList');
+  return null;
+}
+
+function hasActiveIncomingTransfer() {
+  const box = $('#incomingTransfer');
+  return Boolean(box && !box.classList.contains('hidden'));
+}
+
+function mountIncomingTransfer() {
+  const box = $('#incomingTransfer');
+  const list = incomingTransferList();
+  if (!box || !list) return null;
+  const card = list.closest('.card');
+  if (card && box.parentElement !== card) card.insertBefore(box, list);
+  return box;
+}
+
 function hideIncomingTransfer(delay = 0) {
   clearTimeout(incomingTransferTimer);
   incomingTransferTimer = setTimeout(() => {
     $('#incomingTransfer').classList.add('hidden');
-    document.body.classList.remove('has-transfer');
+    if (role === 'host') renderReceived();
+    else if (role === 'device') renderRemoteFiles();
   }, delay);
 }
 
 function renderIncomingTransfer(data) {
   if (!canReceiveTransfer(data)) return;
   if (data.fileId) announcedFileIds.add(data.fileId);
-  if (
-    role === 'host' &&
-    !localAutoSave &&
+  const shouldStream =
     data.status === 'uploading' &&
-    data.direction === 'toPc' &&
     data.id &&
-    !liveDownloadIds.has(data.id)
-  ) {
+    !liveDownloadIds.has(data.id) &&
+    ((role === 'host' && !localAutoSave && data.direction === 'toPc') ||
+      (role === 'device' && data.direction === 'toPhone'));
+  if (shouldStream) {
     liveDownloadIds.add(data.id);
     triggerFileDownload({ id: data.id, name: data.name });
   }
   if (data.status === 'done' && data.fileId && liveDownloadIds.has(data.fileId)) {
     savedIds.add(data.fileId);
     rememberSavedIds();
+    liveDownloadIds.delete(data.fileId);
   }
   if (data.status === 'error' && data.id) liveDownloadIds.delete(data.id);
   clearTimeout(incomingTransferTimer);
-  const box = $('#incomingTransfer');
+  const box = mountIncomingTransfer();
+  if (!box) return;
   const label = $('#incomingTransferLabel');
   const value = $('#incomingTransferValue');
   const bar = $('#incomingTransferBar');
+  const empty = role === 'host' ? $('#receivedEmpty') : $('#remoteEmpty');
   const percent = Number.isFinite(data.percent) ? Math.max(0, Math.min(100, data.percent)) : null;
 
   box.dataset.state = data.status === 'error' ? 'error' : data.status === 'done' ? 'done' : 'active';
   box.classList.remove('hidden');
-  document.body.classList.add('has-transfer');
+  if (empty) empty.classList.add('hidden');
 
   if (data.status === 'error') {
     label.textContent = `Réception interrompue · ${data.name || 'fichier'}`;
