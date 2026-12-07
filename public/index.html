@@ -33,6 +33,10 @@
               <p class="muted">
                 Scanne ce code QR avec l’autre appareil, ou partage-lui le lien d’appairage.
               </p>
+              <p class="muted small">
+                Entre deux téléphones, choisis lequel affiche le code : sur l’autre, saisis ce code
+                ci-dessous pour le rejoindre.
+              </p>
             </div>
             <div class="qr-wrap">
               <img id="landingQr" alt="QR code de connexion Senderz" />
@@ -53,6 +57,7 @@
                 <button class="ghost small" id="copyLandingPairCode" type="button">Copier</button>
               </div>
             </div>
+            <p class="muted small landing-expiry" id="landingExpiry"></p>
             <div class="or-divider"><span>ou</span></div>
             <form id="connectForm" class="stack">
               <label class="field">
@@ -107,6 +112,9 @@
                   <div>
                     <h2>Fichiers reçus</h2>
                   </div>
+                  <button class="ghost small hidden" id="receivedSaveAll" type="button">
+                    Tout enregistrer
+                  </button>
                 </div>
                 <p class="muted small" id="inboxPath"></p>
                 <ul class="file-list" id="receivedList"></ul>
@@ -193,8 +201,7 @@
                   </div>
                 </div>
                 <p class="muted small">
-                  Le fichier est enregistré automatiquement sur l’autre appareil, sans bouton de
-                  téléchargement.
+                  Le fichier est transmis à l’autre appareil et apparaît dans ses fichiers reçus.
                 </p>
                 <label class="dropzone" for="deviceFileInput" id="deviceDrop">
                   <span class="drop-icon" aria-hidden="true">↑</span>
@@ -226,6 +233,9 @@
                   <div>
                     <h2>Fichiers reçus</h2>
                   </div>
+                  <button class="ghost small hidden" id="remoteSaveAll" type="button">
+                    Tout enregistrer
+                  </button>
                 </div>
                 <ul class="file-list" id="remoteList"></ul>
                 <p class="empty hidden" id="remoteEmpty">

@@ -63,7 +63,7 @@ test('appairage puis transfert téléphone vers PC', async (t) => {
   });
   assert.equal(invite.response.status, 200);
   assert.match(invite.data.code, /^\d{6}$/);
-  assert.match(invite.data.joinUrl, /\?pair=[a-f0-9]+/);
+  assert.match(invite.data.joinUrl, /\?pair=[a-z0-9]{33,}$/);
 
   const pair = await json('/api/pair', {
     method: 'POST',
@@ -495,7 +495,7 @@ test('tout appareil sans jeton est considéré comme hôte', async () => {
   assert.equal(data.file.direction, 'toPhone');
 });
 
-test('chaque appareil a un code stable et son propre espace', async () => {
+test('chaque appareil a un code propre et son propre espace', async () => {
   const alphaHeaders = { 'x-senderz-device': 'appareil-alpha' };
   const betaHeaders = { 'x-senderz-device': 'appareil-beta' };
 

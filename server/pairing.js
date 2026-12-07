@@ -1,9 +1,9 @@
-import { ensureRoom, getRoomByCode, getRoomByToken } from './rooms.js';
+import { ensureRoom, getRoomByCode, getRoomByToken, inviteToken } from './rooms.js';
 
 function inviteFor(room) {
   return {
     code: room.code,
-    token: room.id,
+    token: inviteToken(room),
     roomId: room.id,
     createdAt: room.createdAt,
   };

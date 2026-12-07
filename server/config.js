@@ -35,6 +35,10 @@ export const MAX_FILE_SIZE = positiveInt(
   process.env.SENDERZ_MAX_FILE_SIZE,
   20 * 1024 * 1024 * 1024,
 );
+export const HOST_CLOSE_ROTATION_DELAY_MS = positiveInt(
+  process.env.SENDERZ_HOST_CLOSE_ROTATION_DELAY_MS,
+  5000,
+);
 
 export function ensureDirs() {
   for (const dir of [DATA_DIR, INBOX_DIR, OUTBOX_DIR, TEMP_DIR]) {

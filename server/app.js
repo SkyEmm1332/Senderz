@@ -279,7 +279,7 @@ export function createApp() {
   app.get('/api/events', (req, res) => {
     const actor = resolveActor(req);
     if (!actor) return res.status(401).end();
-    return addEventClient(req, res, actor.roomId);
+    return addEventClient(req, res, actor);
   });
 
   app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));

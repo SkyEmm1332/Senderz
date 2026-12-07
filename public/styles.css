@@ -181,6 +181,10 @@ main {
   font-size: clamp(1.8rem, 5vw, 2.5rem);
 }
 
+.landing-expiry {
+  margin: -6px 0 0;
+}
+
 .landing-code {
   display: flex;
   flex: 1;
@@ -631,6 +635,7 @@ progress::-moz-progress-bar {
       "head head"
       "qr link"
       "qr code"
+      "qr expiry"
       "qr divider"
       "qr form";
     align-items: start;
@@ -661,6 +666,11 @@ progress::-moz-progress-bar {
 
   .connect-card .code-field {
     grid-area: code;
+    margin: 0;
+  }
+
+  .connect-card .landing-expiry {
+    grid-area: expiry;
     margin: 0;
   }
 

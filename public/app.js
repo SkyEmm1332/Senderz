@@ -146,7 +146,10 @@ function updateInboxUi() {
   if (!path) return;
 
   if (phoneClient) {
-    path.classList.add('hidden');
+    path.classList.remove('hidden');
+    path.textContent = iosClient
+      ? 'Sur iPhone, appuie sur « Tout enregistrer » ou sur le bouton d’un fichier pour le sauvegarder.'
+      : 'Téléchargement automatique dans le dossier Téléchargements de cet appareil.';
     return;
   }
 
@@ -157,7 +160,7 @@ function updateInboxUi() {
 }
 
 async function persistReceivedFiles() {
-  if (role !== 'host' || localAutoSave || savingFiles) return;
+  if (role !== 'host' || localAutoSave || savingFiles || iosClient) return;
 
   const pending = files.filter(
     (file) =>
@@ -486,7 +489,6 @@ function renderInvite() {
   const landingCode = $('#landingPairCode');
   if (landingCode) landingCode.textContent = invite.code;
   $('#joinUrl').value = invite.joinUrl;
-  $('#inviteExpiry').textContent = 'Ce code est propre à cet appareil et reste le même.';
   const images = [$('#inviteQr'), $('#landingQr')].filter(Boolean);
   for (const image of images) {
     if (invite.qr) {
@@ -501,6 +503,12 @@ function renderInvite() {
   if (landingUrl && !landingUrl.matches(':focus')) landingUrl.value = invite.joinUrl;
   const baseInput = $('#publicBase');
   if (!baseInput.matches(':focus')) baseInput.value = invite.base || '';
+  const hint =
+    'Stable tant que cet onglet reste ouvert. Renouvelé à sa fermeture s’il n’y a aucun appareil connecté.';
+  for (const selector of ['#inviteExpiry', '#landingExpiry']) {
+    const element = $(selector);
+    if (element) element.textContent = hint;
+  }
 }
 
 function updateSendAvailability() {
@@ -583,6 +591,7 @@ function renderReceived() {
 
     list.append(item);
   }
+  updateSaveAllButton('#receivedSaveAll');
 }
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp', 'tif', 'tiff']);
@@ -655,25 +664,24 @@ async function saveMediaToPhotos(file, button) {
   const label = button.textContent;
   button.disabled = true;
   button.textContent = 'Préparation…';
-  let blob = null;
+  let shareFile = null;
   try {
-    const response = await fetch(fileDownloadUrl(file), { headers: authHeaders() });
-    if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
-    blob = await response.blob();
-    const type =
-      blob.type && blob.type !== 'application/octet-stream' ? blob.type : fileMimeType(file.name);
-    const shareFile = new File([blob], file.name, { type });
+    shareFile = await fetchShareFile(file);
     if (navigator.canShare && navigator.canShare({ files: [shareFile] })) {
       await navigator.share({ files: [shareFile], title: file.name });
+      savedIds.add(file.id);
+      rememberSavedIds();
+      renderReceived();
+      renderRemoteFiles();
       showToast('Choisis « Enregistrer dans Photos » dans le menu.');
     } else {
-      triggerDownload(blob, file.name);
+      triggerDownload(shareFile, file.name);
       showToast('Fichier téléchargé. Enregistre-le dans Photos depuis Fichiers.', 'bad');
     }
   } catch (error) {
     if (error.name !== 'AbortError') {
-      if (blob) {
-        triggerDownload(blob, file.name);
+      if (shareFile) {
+        triggerDownload(shareFile, file.name);
         showToast('Fichier téléchargé. Enregistre-le dans Photos depuis Fichiers.', 'bad');
       } else {
         showToast(error.message || 'Impossible d’ouvrir ce fichier.', 'bad');
@@ -721,6 +729,60 @@ function renderRemoteFiles() {
 
     item.append(main, action);
     list.append(item);
+  }
+  updateSaveAllButton('#remoteSaveAll');
+}
+
+function updateSaveAllButton(selector) {
+  const button = $(selector);
+  if (!button) return;
+  const pending = files.some((file) => !savedIds.has(file.id));
+  button.classList.toggle('hidden', !iosClient || !pending);
+}
+
+function unsavedFiles() {
+  return files.filter((file) => !savedIds.has(file.id));
+}
+
+async function fetchShareFile(file) {
+  const response = await fetch(fileDownloadUrl(file), { headers: authHeaders() });
+  if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
+  const blob = await response.blob();
+  const type =
+    blob.type && blob.type !== 'application/octet-stream' ? blob.type : fileMimeType(file.name);
+  return new File([blob], file.name, { type });
+}
+
+async function saveAllFiles(button) {
+  const pending = unsavedFiles();
+  if (!pending.length) {
+    showToast('Tous les fichiers sont déjà enregistrés.');
+    return;
+  }
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Préparation…';
+  try {
+    const shareFiles = await Promise.all(pending.map((file) => fetchShareFile(file)));
+    if (!navigator.canShare || !navigator.canShare({ files: shareFiles })) {
+      showToast('Le partage groupé n’est pas disponible. Utilise le bouton de chaque fichier.', 'bad');
+      return;
+    }
+    await navigator.share({ files: shareFiles, title: 'Fichiers reçus' });
+    for (const file of pending) savedIds.add(file.id);
+    rememberSavedIds();
+    renderReceived();
+    renderRemoteFiles();
+    showToast(`${pending.length} fichier(s) prêt(s) à enregistrer.`);
+  } catch (error) {
+    if (error.name !== 'AbortError') {
+      showToast(error.message || 'Impossible de préparer les fichiers.', 'bad');
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+    updateSaveAllButton('#receivedSaveAll');
+    updateSaveAllButton('#remoteSaveAll');
   }
 }
 
@@ -857,7 +919,10 @@ function connectEvents() {
     }
   });
   events.onerror = () => setStatus('offline', 'Reconnexion…');
-  events.onopen = () => setStatus('online', role === 'host' ? 'Serveur connecté' : 'Connecté');
+  events.onopen = () => {
+    setStatus('online', role === 'host' ? 'Serveur connecté' : 'Connecté');
+    if (role === 'host') loadInvite().catch(() => {});
+  };
 }
 
 function canReceiveTransfer(data) {
@@ -931,6 +996,7 @@ function renderIncomingTransfer(data) {
   if (!canReceiveTransfer(data)) return;
   if (data.fileId) announcedFileIds.add(data.fileId);
   const shouldStream =
+    !iosClient &&
     data.status === 'uploading' &&
     data.id &&
     !liveDownloadIds.has(data.id) &&
@@ -1183,6 +1249,11 @@ function bindUi() {
       showToast('Lien copié.');
     }
   });
+
+  for (const selector of ['#receivedSaveAll', '#remoteSaveAll']) {
+    const button = $(selector);
+    if (button) button.addEventListener('click', () => saveAllFiles(button));
+  }
 
   bindDropzone('hostDrop', 'hostFileInput', 'host');
   bindDropzone('deviceDrop', 'deviceFileInput', 'device');
