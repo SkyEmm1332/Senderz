@@ -832,4 +832,85 @@ progress::-moz-progress-bar {
   .file-item {
     align-items: flex-start;
   }
+
+  body.pairing-page {
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  body.pairing-page .shell {
+    height: 100vh;
+    min-height: 0;
+  }
+
+  body.pairing-page main {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    padding: 10px 0 12px;
+  }
+
+  body.pairing-page .connect-view,
+  body.pairing-page .pair-view {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    overflow-y: auto;
+    padding: 4px 0;
+  }
+
+  .connect-card {
+    padding: 18px;
+  }
+
+  .connect-head h1 {
+    font-size: 1.55rem;
+  }
+
+  .connect-head .muted {
+    margin-top: 4px;
+    font-size: 0.88rem;
+    line-height: 1.4;
+  }
+
+  .connect-card .qr-wrap {
+    min-height: 0;
+    margin: 10px 0;
+    padding: 8px;
+  }
+
+  .connect-card .qr-wrap img {
+    width: min(146px, 40vw);
+  }
+
+  .connect-card .field.compact {
+    margin: 10px 0;
+  }
+
+  .connect-card .landing-code {
+    padding: 6px 10px;
+  }
+
+  .connect-card .landing-code strong {
+    font-size: 1.15rem;
+  }
+
+  .connect-card .or-divider {
+    margin: 12px 0;
+  }
+
+  .connect-card #connectForm {
+    gap: 10px;
+  }
+
+  .pair-card {
+    padding: 22px;
+  }
+
+  .pair-card .muted {
+    margin-bottom: 16px;
+  }
 }
