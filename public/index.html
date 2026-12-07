@@ -118,7 +118,7 @@
               <section class="card">
                 <div class="card-head">
                   <div>
-                    <h2>Envoyer au téléphone</h2>
+                    <h2>Envoyer des fichiers</h2>
                   </div>
                 </div>
                 <label class="field compact">
@@ -148,7 +148,7 @@
               <section class="card connection-card">
                 <div class="card-head">
                   <div>
-                    <h2>Code de cet appareil</h2>
+                    <h2>Partager cet appareil</h2>
                   </div>
                 </div>
                 <div class="pair-code" id="pairCode">------</div>
@@ -163,7 +163,7 @@
                     <button class="ghost small" id="copyJoinUrl" type="button">Copier</button>
                   </div>
                 </label>
-                <label class="field compact">
+                <label class="field compact" id="publicBaseField">
                   <span>Adresse publique (tunnel, optionnel)</span>
                   <div class="input-action">
                     <input id="publicBase" placeholder="https://exemple.trycloudflare.com" />
@@ -175,7 +175,7 @@
               <section class="card">
                 <div class="card-head">
                   <div>
-                    <h2>Connectés</h2>
+                    <h2>Appareils connectés</h2>
                   </div>
                 </div>
                 <ul class="device-list" id="deviceList"></ul>
@@ -189,7 +189,7 @@
               <section class="card">
                 <div class="card-head">
                   <div>
-                    <h2>Envoyer à l’autre appareil</h2>
+                    <h2>Envoyer des fichiers</h2>
                   </div>
                 </div>
                 <p class="muted small">
@@ -214,7 +214,7 @@
               <section class="card">
                 <div class="card-head">
                   <div>
-                    <h2>Connectés</h2>
+                    <h2>Appareils connectés</h2>
                   </div>
                 </div>
                 <ul class="device-list" id="devicePeerList"></ul>
@@ -224,7 +224,7 @@
               <section class="card">
                 <div class="card-head">
                   <div>
-                    <h2>Fichiers de l’autre appareil</h2>
+                    <h2>Fichiers reçus</h2>
                   </div>
                 </div>
                 <ul class="file-list" id="remoteList"></ul>
@@ -236,7 +236,7 @@
               <section class="card history-card">
                 <div class="card-head">
                   <div>
-                    <h2>Fichiers envoyés</h2>
+                    <h2>Historique des envois</h2>
                   </div>
                 </div>
                 <ul class="file-list" id="historyList"></ul>

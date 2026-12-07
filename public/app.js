@@ -15,6 +15,26 @@ function isPhoneDevice() {
   return /iPhone|iPod|Android/i.test(userAgent) || (/Macintosh/i.test(userAgent) && navigator.maxTouchPoints > 1);
 }
 
+function isPrivateHostname(hostname) {
+  const host = String(hostname || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+  if (host.endsWith('.local') || host.startsWith('169.254.')) return true;
+  if (host.startsWith('10.') || host.startsWith('192.168.')) return true;
+  const match = host.match(/^172\.(\d{1,3})\./);
+  if (match) {
+    const second = Number(match[1]);
+    return second >= 16 && second <= 31;
+  }
+  return false;
+}
+
+function applyLocalOnlyUi() {
+  const field = $('#publicBaseField');
+  if (field) field.classList.toggle('hidden', !isPrivateHostname(location.hostname));
+}
+
 const phoneClient = isPhoneDevice();
 const iosClient = isIosDevice();
 
@@ -1168,6 +1188,7 @@ function bindUi() {
   bindDropzone('deviceDrop', 'deviceFileInput', 'device');
 }
 
+applyLocalOnlyUi();
 bindUi();
 startRealtimeFallback();
 init();
