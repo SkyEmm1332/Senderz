@@ -731,7 +731,7 @@ progress::-moz-progress-bar {
   body.device-page .layout,
   body.device-page .layout.two-columns {
     grid-auto-rows: auto;
-    align-content: start;
+    align-content: stretch;
     height: 100%;
   }
 
