@@ -201,15 +201,6 @@ main {
   font-variant-numeric: tabular-nums;
 }
 
-.eyebrow {
-  margin: 0 0 6px;
-  color: var(--accent);
-  font-size: 0.7rem;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
 h1,
 h2,
 h3 {
@@ -381,7 +372,7 @@ select:focus {
 }
 
 .history-card {
-  grid-column: 1 / -1;
+  grid-column: auto;
 }
 
 .card-head {
@@ -694,6 +685,71 @@ progress::-moz-progress-bar {
 
   .connect-card #connectForm .error {
     grid-column: 1 / -1;
+  }
+
+  body.host-page,
+  body.device-page {
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  body.host-page .shell,
+  body.device-page .shell {
+    height: 100vh;
+    min-height: 0;
+  }
+
+  body.host-page .topbar,
+  body.device-page .topbar {
+    flex: 0 0 auto;
+    padding: 12px 0;
+  }
+
+  body.host-page main,
+  body.device-page main {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    padding: 8px 0 16px;
+  }
+
+  body.host-page #appView,
+  body.device-page #appView {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  body.host-page #hostView,
+  body.device-page #deviceView {
+    width: 100%;
+    height: 100%;
+  }
+
+  body.host-page .layout,
+  body.device-page .layout,
+  body.device-page .layout.two-columns {
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    height: 100%;
+  }
+
+  body.host-page .layout > .card,
+  body.device-page .layout > .card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  body.host-page .layout .file-list,
+  body.device-page .layout .file-list,
+  body.host-page .layout .device-list,
+  body.device-page .layout .device-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
   }
 }
 

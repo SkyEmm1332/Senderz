@@ -273,6 +273,7 @@ function formatDate(value) {
 function showPairView(message = '') {
   document.body.classList.add('pairing-page');
   document.body.classList.remove('device-page');
+  document.body.classList.remove('host-page');
   $('#appView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
   $('#pairView').classList.remove('hidden');
@@ -290,6 +291,7 @@ function showPairView(message = '') {
 function showConnectView() {
   document.body.classList.add('pairing-page');
   document.body.classList.remove('device-page');
+  document.body.classList.remove('host-page');
   $('#pairView').classList.add('hidden');
   $('#appView').classList.add('hidden');
   $('#connectView').classList.remove('hidden');
@@ -300,6 +302,7 @@ function showConnectView() {
 function showHostView() {
   document.body.classList.remove('pairing-page');
   document.body.classList.remove('device-page');
+  document.body.classList.add('host-page');
   $('#pairView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
@@ -311,6 +314,7 @@ function showHostView() {
 
 function showDeviceView() {
   document.body.classList.remove('pairing-page');
+  document.body.classList.remove('host-page');
   document.body.classList.add('device-page');
   $('#pairView').classList.add('hidden');
   $('#connectView').classList.add('hidden');
@@ -825,7 +829,9 @@ function connectEvents() {
   });
   events.addEventListener('transfer', (event) => {
     try {
-      renderIncomingTransfer(JSON.parse(event.data));
+      const data = JSON.parse(event.data);
+      renderIncomingTransfer(data);
+      renderOutgoingTransfer(data);
     } catch {
       // ignore malformed transfer events
     }
@@ -951,6 +957,25 @@ function renderIncomingTransfer(data) {
   if (data.status === 'error') hideIncomingTransfer(4000);
 }
 
+function isOutgoingTransfer(data) {
+  if (!data || !data.id) return false;
+  if (role === 'host') return data.direction === 'toPhone' && !data.fromDeviceId;
+  if (role === 'device') return data.direction === 'toPc' && me && data.fromDeviceId === me.id;
+  return false;
+}
+
+function renderOutgoingTransfer(data) {
+  if (!isOutgoingTransfer(data)) return;
+  const prefix = role === 'host' ? 'host' : 'device';
+  const name = data.name || 'fichier';
+  if (data.status === 'uploading') {
+    const percent = Number.isFinite(data.percent) ? Math.max(0, Math.min(100, data.percent)) : 0;
+    showUploadProgress(prefix, `Envoi · ${name}`, percent);
+  } else if (data.status === 'done') {
+    showUploadProgress(prefix, `Envoi terminé · ${name}`, 100);
+  }
+}
+
 function showUploadProgress(prefix, label, percent) {
   $(`#${prefix}Progress`).classList.remove('hidden');
   $(`#${prefix}ProgressLabel`).textContent = label;
@@ -962,7 +987,7 @@ function hideUploadProgress(prefix) {
   setTimeout(() => $(`#${prefix}Progress`).classList.add('hidden'), 900);
 }
 
-function uploadOne(file, target, onProgress) {
+function uploadOne(file, target) {
   return new Promise((resolve, reject) => {
     const params = new URLSearchParams({ name: file.name });
     if (target) params.set('target', target);
@@ -971,9 +996,6 @@ function uploadOne(file, target, onProgress) {
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.setRequestHeader('X-Senderz-Device', deviceKey);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress((event.loaded / event.total) * 100);
-    };
     xhr.onload = () => {
       let data = null;
       try {
@@ -1006,10 +1028,8 @@ async function sendFiles(fileList, { prefix, target }) {
   try {
     for (let index = 0; index < selected.length; index += 1) {
       const file = selected[index];
-      await uploadOne(file, target, (percent) => {
-        const overall = ((index + percent / 100) / selected.length) * 100;
-        showUploadProgress(prefix, `Envoi ${index + 1}/${selected.length} · ${file.name}`, overall);
-      });
+      showUploadProgress(prefix, `Envoi ${index + 1}/${selected.length} · ${file.name}`, 0);
+      await uploadOne(file, target);
     }
     showToast(`${selected.length} fichier(s) envoyé(s).`);
     await refreshData();
