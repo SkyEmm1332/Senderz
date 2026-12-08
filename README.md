@@ -11,16 +11,15 @@ npm install
 npm start
 ```
 
-1. Ouvre `http://localhost:4790` sur un appareil.
-2. L’appareil crée automatiquement son espace et affiche son code à 6 chiffres, son QR code et son lien de connexion. Tous les appareils de cet espace voient le même écran.
-3. Sur un autre appareil, ouvre la même adresse puis clique sur **Rejoindre un autre appareil**.
-4. Saisis le code affiché, ou ouvre directement le lien ou le QR code.
-5. Depuis n’importe quel appareil, choisis un destinataire ou **Tous les appareils**, puis envoie des fichiers.
-6. Les fichiers reçus apparaissent sur les autres appareils. Sur ordinateur, ils sont téléchargés automatiquement. Sur iPhone, utilise le bouton **Dans Photos** / **Dans Fichiers** ou **Tout enregistrer** pour ouvrir le partage système.
+1. Ouvre `http://localhost:4790` sur un appareil : l’écran d’appairage s’affiche par défaut.
+2. Sur le premier appareil, clique sur **Créer un nouvel espace**. Cet espace affiche son code à 6 chiffres, son QR code et son lien de connexion. Tous les appareils de cet espace voient le même écran.
+3. Sur un autre appareil, ouvre la même adresse puis saisis le code affiché, ou ouvre directement le lien ou le QR code.
+4. Depuis n’importe quel appareil, choisis un destinataire ou **Tous les appareils**, puis envoie des fichiers.
+5. Les fichiers reçus apparaissent sur les autres appareils. Sur ordinateur, ils sont téléchargés automatiquement. Sur iPhone, utilise le bouton **Dans Photos** / **Dans Fichiers** ou **Tout enregistrer** pour ouvrir le partage système.
 
 Le code, le lien et le QR code restent stables tant qu’au moins un appareil de l’espace garde l’application ouverte. Ils sont renouvelés quelque temps après la fermeture du dernier appareil, sans révoquer les appareils déjà connectés.
 
-Le bouton **Quitter l’espace** supprime l’appareil de l’espace et en crée un nouveau pour cet appareil.
+Le bouton **Quitter l’espace** supprime l’appareil de l’espace et revient à l’écran d’appairage.
 
 ## Fonctionnalités
 

@@ -28,9 +28,9 @@
       <main>
         <section id="pairView" class="pair-view hidden">
           <div class="card pair-card">
-            <h1>Rejoindre un appareil</h1>
+            <h1>Rejoindre un espace</h1>
             <p class="muted">
-              Saisis le code affiché sur l’autre appareil, ou ouvre directement son lien ou son QR code.
+              Saisis le code d’un espace existant, ou crée un nouvel espace pour cet appareil.
             </p>
             <form id="pairForm" class="stack">
               <label class="field">
@@ -48,7 +48,14 @@
               <button class="primary" type="submit">Rejoindre cet espace</button>
               <p class="error hidden" id="pairError"></p>
             </form>
-            <button class="ghost pair-back" id="pairBackBtn" type="button">Retour à mon espace</button>
+            <div class="pair-actions">
+              <button class="ghost hidden" id="createSpaceBtn" type="button">
+                Créer un nouvel espace
+              </button>
+              <button class="ghost hidden" id="pairBackBtn" type="button">
+                Retour à mon espace
+              </button>
+            </div>
           </div>
         </section>
 

@@ -231,9 +231,14 @@ h2 {
   margin-bottom: 22px;
 }
 
-.pair-back {
-  width: 100%;
+.pair-actions {
+  display: grid;
+  gap: 10px;
   margin-top: 16px;
+}
+
+.pair-actions button {
+  width: 100%;
 }
 
 .send-warning {

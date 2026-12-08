@@ -264,6 +264,8 @@ function showPairView(message = '') {
   $('#pairView').classList.remove('hidden');
   $('#deviceName').classList.add('hidden');
   $('#forgetBtn').classList.add('hidden');
+  $('#pairBackBtn').classList.toggle('hidden', !me);
+  $('#createSpaceBtn').classList.toggle('hidden', Boolean(me));
   const error = $('#pairError');
   if (message) {
     error.textContent = message;
@@ -300,6 +302,10 @@ async function startNewSpace(notice = '') {
   token = data.token;
   me = data.device;
   localStorage.setItem(TOKEN_KEY, token);
+  files = [];
+  sentHistory = [];
+  devices = [];
+  invite = null;
   filesInitialized = false;
   announcedFileIds.clear();
   liveDownloadIds.clear();
@@ -329,6 +335,10 @@ async function pairDevice({ code, token: inviteToken } = {}) {
   token = data.token;
   me = data.device;
   localStorage.setItem(TOKEN_KEY, token);
+  files = [];
+  sentHistory = [];
+  devices = [];
+  invite = null;
   filesInitialized = false;
   announcedFileIds.clear();
   liveDownloadIds.clear();
@@ -354,15 +364,57 @@ async function leaveSpace() {
   } catch {
     // Leaving locally must still work if the server is unreachable.
   }
+  if (events) {
+    events.close();
+    events = null;
+  }
   token = '';
   me = null;
+  files = [];
+  sentHistory = [];
+  devices = [];
+  invite = null;
+  filesInitialized = false;
+  announcedFileIds.clear();
+  liveDownloadIds.clear();
   localStorage.removeItem(TOKEN_KEY);
   leaving = false;
+  setStatus('loading', 'Prêt à connecter');
+  showPairView();
+  showToast('Tu as quitté l’espace.');
+}
+
+function resetSession(message = '') {
+  if (events) {
+    events.close();
+    events = null;
+  }
+  token = '';
+  me = null;
+  files = [];
+  sentHistory = [];
+  devices = [];
+  invite = null;
+  filesInitialized = false;
+  announcedFileIds.clear();
+  liveDownloadIds.clear();
+  localStorage.removeItem(TOKEN_KEY);
+  setStatus('loading', 'Prêt à connecter');
+  showPairView(message);
+}
+
+async function createNewSpace(button) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Création…';
   try {
-    await startNewSpace('Tu as quitté l’espace. Un nouvel espace a été créé.');
+    await startNewSpace();
   } catch (error) {
     setStatus('offline', 'Serveur indisponible');
     showPairView(error.message || 'Impossible de créer un nouvel espace.');
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
   }
 }
 
@@ -373,13 +425,8 @@ async function init() {
     return;
   }
   if (!token) {
-    try {
-      await startNewSpace();
-      if (bootNotice) showToast(bootNotice, 'bad');
-    } catch (error) {
-      setStatus('offline', 'Serveur indisponible');
-      showPairView(error.message || 'Impossible de joindre le serveur Senderz.');
-    }
+    setStatus('loading', 'Prêt à connecter');
+    showPairView();
     return;
   }
   try {
@@ -389,14 +436,7 @@ async function init() {
     if (bootNotice) showToast(bootNotice, 'bad');
   } catch (error) {
     if (error.status === 401) {
-      token = '';
-      localStorage.removeItem(TOKEN_KEY);
-      try {
-        await startNewSpace('Ta session a expiré. Un nouvel espace a été créé.');
-      } catch (retryError) {
-        setStatus('offline', 'Serveur indisponible');
-        showPairView(retryError.message || 'Impossible de joindre le serveur Senderz.');
-      }
+      resetSession('Ta session a expiré. Rejoins un espace ou crées-en un nouveau.');
       return;
     }
     setStatus('offline', 'Serveur indisponible');
@@ -440,13 +480,7 @@ async function refreshRealtime() {
     await refreshData();
   } catch (error) {
     if (error.status === 401) {
-      token = '';
-      localStorage.removeItem(TOKEN_KEY);
-      try {
-        await startNewSpace('Ta session a expiré. Un nouvel espace a été créé.');
-      } catch {
-        setStatus('offline', 'Serveur indisponible');
-      }
+      resetSession('Ta session a expiré. Rejoins un espace ou crées-en un nouveau.');
       return;
     }
     setStatus('offline', 'Reconnexion…');
@@ -959,11 +993,7 @@ function uploadOne(file, target) {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(data.file);
       } else if (xhr.status === 401) {
-        token = '';
-        localStorage.removeItem(TOKEN_KEY);
-        startNewSpace('Ta session a expiré. Un nouvel espace a été créé.').catch(() => {
-          setStatus('offline', 'Serveur indisponible');
-        });
+        resetSession('Ta session a expiré. Rejoins un espace ou crées-en un nouveau.');
         reject(new Error('Session expirée'));
       } else {
         reject(new Error(data.error || `Échec de l’envoi (${xhr.status})`));
@@ -1044,7 +1074,10 @@ function bindUi() {
 
   $('#pairBackBtn').addEventListener('click', () => {
     if (me) showAppView();
-    else location.reload();
+  });
+
+  $('#createSpaceBtn').addEventListener('click', (event) => {
+    createNewSpace(event.currentTarget);
   });
 
   $('#forgetBtn').addEventListener('click', leaveSpace);
