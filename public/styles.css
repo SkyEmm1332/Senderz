@@ -697,58 +697,43 @@ progress::-moz-progress-bar {
     grid-column: 1 / -1;
   }
 
-  body.host-page,
-  body.device-page {
+  body.app-page {
     height: 100vh;
     overflow: hidden;
   }
 
-  body.host-page .shell,
-  body.device-page .shell {
+  body.app-page .shell {
     height: 100vh;
     min-height: 0;
   }
 
-  body.host-page .topbar,
-  body.device-page .topbar {
+  body.app-page .topbar {
     flex: 0 0 auto;
     padding: 12px 0;
   }
 
-  body.host-page main,
-  body.device-page main {
+  body.app-page main {
     display: flex;
     flex: 1;
     min-height: 0;
     padding: 8px 0 16px;
   }
 
-  body.host-page #appView,
-  body.device-page #appView {
+  body.app-page #appView {
     display: flex;
     flex: 1;
     min-height: 0;
     min-width: 0;
   }
 
-  body.host-page #hostView,
-  body.device-page #deviceView {
-    width: 100%;
-    height: 100%;
-  }
-
-  body.host-page .layout,
-  body.device-page .layout,
-  body.device-page .layout.two-columns {
+  body.app-page .layout {
     grid-auto-rows: auto;
     align-content: stretch;
     height: 100%;
   }
 
-  body.host-page .layout .file-list,
-  body.device-page .layout .file-list,
-  body.host-page .layout .device-list,
-  body.device-page .layout .device-list {
+  body.app-page .layout .file-list,
+  body.app-page .layout .device-list {
     max-height: clamp(140px, calc(50vh - 240px), 260px);
     overflow-y: auto;
     padding-right: 4px;
@@ -759,12 +744,24 @@ progress::-moz-progress-bar {
     grid-template-columns: 180px minmax(0, 1fr);
     grid-template-areas:
       "head head"
+      "qr intro"
       "qr code"
       "qr expiry"
       "qr join"
-      "qr base";
+      "qr base"
+      "qr pair";
     align-items: start;
     gap: 8px 18px;
+  }
+
+  .connection-card #inviteIntro {
+    grid-area: intro;
+    margin: 0;
+  }
+
+  .connection-card #openPairBtn {
+    grid-area: pair;
+    margin: 0;
   }
 
   .connection-card .card-head {
@@ -816,7 +813,7 @@ progress::-moz-progress-bar {
     gap: 10px;
   }
 
-  .device-page .topbar-right {
+  .app-page .topbar-right {
     order: 3;
     width: 100%;
     justify-content: space-between;

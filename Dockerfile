@@ -1,8 +1,7 @@
 FROM node:22-alpine
 
 ENV NODE_ENV=production \
-    SENDERZ_HOST=0.0.0.0 \
-    SENDERZ_INBOX=/tmp/PhoneDrop
+    SENDERZ_HOST=0.0.0.0
 
 WORKDIR /app
 
@@ -11,8 +10,8 @@ RUN npm ci --omit=dev && npm cache clean --force
 
 COPY . .
 
-RUN mkdir -p /app/data /tmp/PhoneDrop \
-    && chown -R node:node /app /tmp/PhoneDrop
+RUN mkdir -p /app/data \
+    && chown -R node:node /app
 
 USER node
 

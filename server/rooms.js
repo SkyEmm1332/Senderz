@@ -50,14 +50,6 @@ function initializeRoom(room) {
   return changed;
 }
 
-export function roomIdFromRequest(req) {
-  const header = req.get('x-senderz-device');
-  const query = typeof req.query.device === 'string' ? req.query.device : '';
-  const key = String(header || query || '').trim().slice(0, 1000);
-  if (!key) return DEFAULT_ROOM;
-  return crypto.createHash('sha256').update(key).digest('hex').slice(0, 32);
-}
-
 export function ensureRoom(id) {
   const roomId = String(id || DEFAULT_ROOM);
   const now = Date.now();

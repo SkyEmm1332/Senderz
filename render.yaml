@@ -6,9 +6,5 @@ services:
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
     envVars:
-      - key: SENDERZ_INBOX
-        value: /tmp/PhoneDrop
-      - key: SENDERZ_BROWSER_SAVE
-        value: "1"
       - key: NODE_ENV
         value: production

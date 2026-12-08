@@ -1,10 +1,9 @@
-import { HOST_CLOSE_ROTATION_DELAY_MS } from './config.js';
-import { listDevices } from './devices.js';
+import { ROOM_CLOSE_ROTATION_DELAY_MS } from './config.js';
 import { rotateInvite } from './rooms.js';
 
 const clients = new Set();
 const recentTransfers = new Map();
-const hostCloseTimers = new Map();
+const roomCloseTimers = new Map();
 const RECENT_TRANSFER_TTL_MS = 8000;
 const MAX_RECENT_TRANSFERS = 200;
 let shuttingDown = false;
@@ -37,35 +36,33 @@ function broadcast(event, data, roomId = null) {
   }
 }
 
-function hasHostClient(roomId) {
+function hasRoomClient(roomId) {
   for (const client of clients) {
-    if (client.role === 'host' && client.roomId === roomId) return true;
+    if (client.roomId === roomId) return true;
   }
   return false;
 }
 
-function cancelHostCloseRotation(roomId) {
-  const timer = hostCloseTimers.get(roomId);
+function cancelRoomCloseRotation(roomId) {
+  const timer = roomCloseTimers.get(roomId);
   if (!timer) return;
   clearTimeout(timer);
-  hostCloseTimers.delete(roomId);
+  roomCloseTimers.delete(roomId);
 }
 
-function scheduleHostCloseRotation(roomId) {
-  if (shuttingDown || hostCloseTimers.has(roomId)) return;
+function scheduleRoomCloseRotation(roomId) {
+  if (shuttingDown || roomCloseTimers.has(roomId)) return;
   const timer = setTimeout(() => {
-    hostCloseTimers.delete(roomId);
-    if (shuttingDown || hasHostClient(roomId)) return;
-    if (listDevices(roomId).length > 0) return;
+    roomCloseTimers.delete(roomId);
+    if (shuttingDown || hasRoomClient(roomId)) return;
     rotateInvite(roomId);
-    broadcastRefresh('invite', roomId);
-  }, HOST_CLOSE_ROTATION_DELAY_MS);
+  }, ROOM_CLOSE_ROTATION_DELAY_MS);
   timer.unref?.();
-  hostCloseTimers.set(roomId, timer);
+  roomCloseTimers.set(roomId, timer);
 }
 
 export function addEventClient(req, res, actor) {
-  const { roomId, role } = actor;
+  const { roomId } = actor;
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -78,19 +75,19 @@ export function addEventClient(req, res, actor) {
     res.write(': ping\n\n');
   }, 25_000);
 
-  const client = { res, heartbeat, roomId, role };
+  const client = { res, heartbeat, roomId };
   clients.add(client);
-  if (role === 'host') cancelHostCloseRotation(roomId);
+  cancelRoomCloseRotation(roomId);
 
   pruneRecentTransfers();
   for (const entry of recentTransfers.values()) {
     if (entry.roomId === roomId) writeEvent(client, 'transfer', entry.transfer);
   }
 
-  req.on('close', () => {
+  res.on('close', () => {
     clearInterval(heartbeat);
     clients.delete(client);
-    if (role === 'host' && !hasHostClient(roomId)) scheduleHostCloseRotation(roomId);
+    if (!hasRoomClient(roomId)) scheduleRoomCloseRotation(roomId);
   });
 }
 
@@ -107,8 +104,8 @@ export function broadcastTransfer(roomId, transfer) {
 
 export function closeEvents() {
   shuttingDown = true;
-  for (const timer of hostCloseTimers.values()) clearTimeout(timer);
-  hostCloseTimers.clear();
+  for (const timer of roomCloseTimers.values()) clearTimeout(timer);
+  roomCloseTimers.clear();
   for (const client of clients) {
     clearInterval(client.heartbeat);
     client.res.end();

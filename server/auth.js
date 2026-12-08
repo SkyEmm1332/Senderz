@@ -1,5 +1,4 @@
 import { verifyDeviceToken } from './devices.js';
-import { ensureRoom, roomIdFromRequest } from './rooms.js';
 
 const PROXY_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded', 'x-forwarded-proto', 'x-forwarded-host'];
 
@@ -25,27 +24,15 @@ export function deviceTokenFromRequest(req) {
 
 export function resolveActor(req) {
   const suppliedToken = deviceTokenFromRequest(req);
-  if (suppliedToken) {
-    const device = verifyDeviceToken(suppliedToken);
-    if (!device) return null;
-    return { role: 'device', device, roomId: device.roomId };
-  }
-  const room = ensureRoom(roomIdFromRequest(req));
-  return { role: 'host', roomId: room.id, roomCode: room.code };
+  if (!suppliedToken) return null;
+  const device = verifyDeviceToken(suppliedToken);
+  if (!device) return null;
+  return { device, roomId: device.roomId };
 }
 
 export function requireActor(req, res, next) {
   const actor = resolveActor(req);
   if (!actor) return res.status(401).json({ error: 'Connexion requise' });
-  req.actor = actor;
-  return next();
-}
-
-export function requireHost(req, res, next) {
-  const actor = resolveActor(req);
-  if (!actor || actor.role !== 'host') {
-    return res.status(403).json({ error: 'Réservé à l’ordinateur hôte' });
-  }
   req.actor = actor;
   return next();
 }

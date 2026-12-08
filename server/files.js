@@ -4,7 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { FILES_FILE, INBOX_DIR, MAX_FILE_SIZE, OUTBOX_DIR } from './config.js';
+import { FILES_FILE, MAX_FILE_SIZE, OUTBOX_DIR } from './config.js';
 import { readJson, writeJson } from './store.js';
 
 let files = readJson(FILES_FILE, []);
@@ -44,26 +44,22 @@ function uniquePath(target) {
   return candidate;
 }
 
-export function publicFile(file, { includePath = false } = {}) {
-  const value = {
+export function publicFile(file) {
+  return {
     id: file.id,
     name: file.name,
     size: file.size,
-    direction: file.direction,
     ownerDeviceId: file.ownerDeviceId,
     ownerName: file.ownerName,
     targetDeviceId: file.targetDeviceId,
     createdAt: file.createdAt,
   };
-  if (includePath) value.path = file.storedPath;
-  return value;
 }
 
 export async function saveUpload({
   id = crypto.randomUUID(),
   stream,
   name,
-  direction,
   owner,
   targetDeviceId,
   roomId,
@@ -95,27 +91,17 @@ export async function saveUpload({
   });
 
   try {
-    let folder;
-    if (direction === 'toPc') {
-      const folderName = `${cleanPart(owner.name) || 'Telephone'} - ${String(owner.id || 'device').slice(0, 6)}`;
-      folder = path.join(INBOX_DIR, folderName);
-      await fsp.mkdir(folder, { recursive: true });
-      finalPath = uniquePath(path.join(folder, filename));
-    } else {
-      folder = OUTBOX_DIR;
-      finalPath = path.join(folder, `${id}${path.extname(filename)}`);
-    }
-
+    await fsp.mkdir(OUTBOX_DIR, { recursive: true });
+    finalPath = uniquePath(path.join(OUTBOX_DIR, `${id}${path.extname(filename)}`));
     reservedPaths.add(finalPath);
-    tempPath = path.join(folder, `.${id}.part`);
+    tempPath = path.join(OUTBOX_DIR, `.${id}.part`);
     pending = {
       id,
       roomId: roomId || 'default',
       filename,
-      direction,
       ownerDeviceId: owner.id || null,
-      ownerName: owner.name || 'Ordinateur',
-      targetDeviceId: direction === 'toPhone' ? targetDeviceId || null : null,
+      ownerName: owner.name || 'Appareil',
+      targetDeviceId: targetDeviceId || null,
       expectedSize: total || null,
       size: 0,
       status: 'uploading',
@@ -141,16 +127,15 @@ export async function saveUpload({
       roomId: roomId || 'default',
       name: filename,
       size,
-      direction,
       ownerDeviceId: owner.id || null,
-      ownerName: owner.name || 'Ordinateur',
-      targetDeviceId: direction === 'toPhone' ? targetDeviceId || null : null,
+      ownerName: owner.name || 'Appareil',
+      targetDeviceId: targetDeviceId || null,
       storedPath: finalPath,
       createdAt,
     };
     files = [file, ...files];
     save();
-    return publicFile(file, { includePath: direction === 'toPc' });
+    return publicFile(file);
   } catch (error) {
     if (pending) {
       pending.status = 'error';
@@ -177,34 +162,29 @@ function availableFiles() {
   return available;
 }
 
+function isVisibleTo(file, actor) {
+  if ((file.roomId || 'default') !== actor.roomId) return false;
+  if (!file.targetDeviceId) return true;
+  return file.targetDeviceId === actor.device.id;
+}
+
 export function listFiles(actor) {
-  const visible = availableFiles().filter((file) => {
-    if ((file.roomId || 'default') !== actor.roomId) return false;
-    if (actor.role === 'host') return file.direction === 'toPc';
-    if (file.direction !== 'toPhone') return false;
-    return !file.targetDeviceId || file.targetDeviceId === actor.device.id;
-  });
-  return visible.map((file) => publicFile(file, { includePath: actor.role === 'host' }));
+  return availableFiles()
+    .filter((file) => isVisibleTo(file, actor) && file.ownerDeviceId !== actor.device.id)
+    .map(publicFile);
 }
 
 export function listSentFiles(actor) {
-  if (actor.role !== 'device') return [];
   return availableFiles()
     .filter(
       (file) =>
-        (file.roomId || 'default') === actor.roomId &&
-        file.direction === 'toPc' &&
-        file.ownerDeviceId === actor.device.id,
+        (file.roomId || 'default') === actor.roomId && file.ownerDeviceId === actor.device.id,
     )
-    .map((file) => publicFile(file));
+    .map(publicFile);
 }
 
 export function canAccessFile(file, actor) {
-  if (!file) return false;
-  if ((file.roomId || 'default') !== actor.roomId) return false;
-  if (actor.role === 'host') return file.direction === 'toPc';
-  if (file.direction !== 'toPhone') return false;
-  return !file.targetDeviceId || file.targetDeviceId === actor.device.id;
+  return Boolean(file) && isVisibleTo(file, actor);
 }
 
 export function getFile(id) {
@@ -216,11 +196,7 @@ export function getPendingUpload(id) {
 }
 
 export function canAccessPending(pending, actor) {
-  if (!pending) return false;
-  if ((pending.roomId || 'default') !== actor.roomId) return false;
-  if (actor.role === 'host') return pending.direction === 'toPc';
-  if (pending.direction !== 'toPhone') return false;
-  return !pending.targetDeviceId || pending.targetDeviceId === actor.device.id;
+  return Boolean(pending) && isVisibleTo(pending, actor);
 }
 
 function sleep(ms) {

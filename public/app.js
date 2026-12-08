@@ -1,5 +1,4 @@
 const TOKEN_KEY = 'senderz.deviceToken';
-const DEVICE_KEY_STORAGE = 'senderz.deviceKey';
 const SAVED_KEY = 'senderz.savedFileIds';
 const NOTICE_KEY = 'senderz.notice';
 
@@ -35,58 +34,25 @@ function applyLocalOnlyUi() {
   if (field) field.classList.toggle('hidden', !isPrivateHostname(location.hostname));
 }
 
-const phoneClient = isPhoneDevice();
 const iosClient = isIosDevice();
 
-function deviceFamily(userAgent) {
-  if (/iPhone|iPod/i.test(userAgent)) return 'iphone';
-  if (/iPad/i.test(userAgent)) return 'ipad';
-  if (/Android/i.test(userAgent)) return 'android';
-  if (/Windows/i.test(userAgent)) return 'windows';
-  if (/Macintosh/i.test(userAgent)) return 'mac';
-  if (/Linux|CrOS/i.test(userAgent)) return 'linux';
-  return 'other';
-}
-
-function deviceFingerprint() {
-  const navigatorInfo = window.navigator;
-  const languages = (navigatorInfo.languages || [navigatorInfo.language || '']).slice(0, 2).join(',');
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-  return JSON.stringify([
-    deviceFamily(navigatorInfo.userAgent || ''),
-    `${screen.width}x${screen.height}x${screen.colorDepth}`,
-    timezone,
-    languages,
-    navigatorInfo.maxTouchPoints || 0,
-  ]);
-}
-
-const deviceKey = localStorage.getItem(DEVICE_KEY_STORAGE) || deviceFingerprint();
-localStorage.setItem(DEVICE_KEY_STORAGE, deviceKey);
-
 let token = localStorage.getItem(TOKEN_KEY) || '';
-let role = null;
 let me = null;
 let files = [];
 let sentHistory = [];
 let devices = [];
 let invite = null;
-let info = null;
 let events = null;
 let toastTimer = null;
 let incomingTransferTimer = null;
 let uploading = false;
-let localAutoSave = false;
 let savingFiles = false;
-let devicesLoaded = false;
-let previousDeviceCount = 0;
 let persistChain = Promise.resolve();
 let savedIds = loadSavedIds();
 let liveDownloadIds = new Set();
 let announcedFileIds = new Set();
 let filesInitialized = false;
 let pollTimer = null;
-let reloading = false;
 let leaving = false;
 let bootNotice = sessionStorage.getItem(NOTICE_KEY) || '';
 sessionStorage.removeItem(NOTICE_KEY);
@@ -103,7 +69,7 @@ function stripUrlParams(names) {
 }
 
 function authHeaders(headers = {}) {
-  const result = { ...headers, 'X-Senderz-Device': deviceKey };
+  const result = { ...headers };
   if (token) result.Authorization = `Bearer ${token}`;
   return result;
 }
@@ -118,10 +84,10 @@ async function api(path, options = {}) {
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    data = { error: text };
+    data = null;
   }
   if (!response.ok) {
-    const error = new Error((data && data.error) || `Erreur HTTP ${response.status}`);
+    const error = new Error((data && data.error) || `Erreur ${response.status}`);
     error.status = response.status;
     throw error;
   }
@@ -141,30 +107,49 @@ function rememberSavedIds() {
   localStorage.setItem(SAVED_KEY, JSON.stringify([...savedIds].slice(-2000)));
 }
 
-function updateInboxUi() {
-  const path = $('#inboxPath');
-  if (!path) return;
+function updateReceivedHint() {
+  const hint = $('#receivedHint');
+  if (!hint) return;
+  hint.textContent = iosClient
+    ? 'Sur iPhone, appuie sur « Tout enregistrer » ou sur le bouton d’un fichier pour le sauvegarder.'
+    : 'Les nouveaux fichiers sont téléchargés automatiquement sur cet appareil.';
+}
 
-  if (phoneClient) {
-    path.classList.remove('hidden');
-    path.textContent = iosClient
-      ? 'Sur iPhone, appuie sur « Tout enregistrer » ou sur le bouton d’un fichier pour le sauvegarder.'
-      : 'Téléchargement automatique dans le dossier Téléchargements de cet appareil.';
-    return;
-  }
+function triggerFileDownload(file) {
+  const link = document.createElement('a');
+  link.href = fileDownloadUrl(file);
+  link.download = file.name;
+  link.rel = 'noopener';
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
 
-  path.classList.remove('hidden');
-  path.textContent = localAutoSave
-    ? `Enregistrement automatique dans ${info ? info.inboxDir : 'PhoneDrop'}.`
-    : 'Téléchargement automatique dans le dossier Téléchargements de cet appareil.';
+function triggerDownload(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function fetchShareFile(file) {
+  const response = await fetch(fileDownloadUrl(file), { headers: authHeaders() });
+  if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
+  const blob = await response.blob();
+  const type =
+    blob.type && blob.type !== 'application/octet-stream' ? blob.type : fileMimeType(file.name);
+  return new File([blob], file.name, { type });
 }
 
 async function persistReceivedFiles() {
-  if (role !== 'host' || localAutoSave || savingFiles || iosClient) return;
+  if (iosClient || savingFiles) return;
 
   const pending = files.filter(
-    (file) =>
-      file.direction === 'toPc' && !savedIds.has(file.id) && !liveDownloadIds.has(file.id),
+    (file) => !savedIds.has(file.id) && !liveDownloadIds.has(file.id),
   );
   if (!pending.length) return;
 
@@ -210,27 +195,6 @@ function showToast(message, kind = 'good') {
   toast.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.add('hidden'), 3200);
-}
-
-function reloadAsHost(notice = '') {
-  if (reloading) return;
-  reloading = true;
-  token = '';
-  localStorage.removeItem(TOKEN_KEY);
-  if (notice) sessionStorage.setItem(NOTICE_KEY, notice);
-  location.reload();
-}
-
-async function leaveDeviceSession() {
-  leaving = true;
-  if (token) {
-    try {
-      await api('/api/session', { method: 'DELETE' });
-    } catch {
-      // Leaving locally must still work if the server is unreachable.
-    }
-  }
-  reloadAsHost();
 }
 
 function iphoneModelName() {
@@ -295,10 +259,8 @@ function formatDate(value) {
 
 function showPairView(message = '') {
   document.body.classList.add('pairing-page');
-  document.body.classList.remove('device-page');
-  document.body.classList.remove('host-page');
+  document.body.classList.remove('app-page');
   $('#appView').classList.add('hidden');
-  $('#connectView').classList.add('hidden');
   $('#pairView').classList.remove('hidden');
   $('#deviceName').classList.add('hidden');
   $('#forgetBtn').classList.add('hidden');
@@ -311,53 +273,42 @@ function showPairView(message = '') {
   }
 }
 
-function showConnectView() {
-  document.body.classList.add('pairing-page');
-  document.body.classList.remove('device-page');
-  document.body.classList.remove('host-page');
-  $('#pairView').classList.add('hidden');
-  $('#appView').classList.add('hidden');
-  $('#connectView').classList.remove('hidden');
-  $('#deviceName').classList.add('hidden');
-  $('#forgetBtn').classList.add('hidden');
-}
-
-function showHostView() {
+function showAppView() {
   document.body.classList.remove('pairing-page');
-  document.body.classList.remove('device-page');
-  document.body.classList.add('host-page');
+  document.body.classList.add('app-page');
   $('#pairView').classList.add('hidden');
-  $('#connectView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
-  $('#hostView').classList.remove('hidden');
-  $('#deviceView').classList.add('hidden');
-  $('#deviceName').classList.add('hidden');
-  $('#forgetBtn').classList.add('hidden');
-}
-
-function showDeviceView() {
-  document.body.classList.remove('pairing-page');
-  document.body.classList.remove('host-page');
-  document.body.classList.add('device-page');
-  $('#pairView').classList.add('hidden');
-  $('#connectView').classList.add('hidden');
-  $('#appView').classList.remove('hidden');
-  $('#hostView').classList.add('hidden');
-  $('#deviceView').classList.remove('hidden');
-  const deviceLabel = me ? (me.name === me.model ? me.name : `${me.name} · ${me.model}`) : '';
-  $('#deviceName').textContent = deviceLabel;
+  const label = me ? (me.name === me.model ? me.name : `${me.name} · ${me.model}`) : '';
+  $('#deviceName').textContent = label;
   $('#deviceName').classList.remove('hidden');
   $('#forgetBtn').classList.remove('hidden');
 }
 
-function syncHostView() {
-  if (role !== 'host') return;
-  if (!$('#pairView').classList.contains('hidden')) return;
-  if (devices.length > 0) showHostView();
-  else showConnectView();
+async function enterApp() {
+  showAppView();
+  setStatus('online', 'Connecté');
+  await loadData();
+  connectEvents();
+}
+
+async function startNewSpace(notice = '') {
+  const data = await api('/api/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: detectModel(), model: detectModel() }),
+  });
+  token = data.token;
+  me = data.device;
+  localStorage.setItem(TOKEN_KEY, token);
+  filesInitialized = false;
+  announcedFileIds.clear();
+  liveDownloadIds.clear();
+  await enterApp();
+  if (notice) showToast(notice, 'bad');
 }
 
 async function pairDevice({ code, token: inviteToken } = {}) {
+  const previousToken = token;
   const data = await api('/api/pair', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -368,15 +319,22 @@ async function pairDevice({ code, token: inviteToken } = {}) {
       model: detectModel(),
     }),
   });
+  if (previousToken && me) {
+    try {
+      await api('/api/session', { method: 'DELETE' });
+    } catch {
+      // The old space can stay untouched if the network drops here.
+    }
+  }
   token = data.token;
   me = data.device;
-  role = 'device';
   localStorage.setItem(TOKEN_KEY, token);
-  showDeviceView();
+  filesInitialized = false;
+  announcedFileIds.clear();
+  liveDownloadIds.clear();
   setStatus('online', 'Connecté');
-  await refreshData();
-  connectEvents();
-  showToast('Appareil connecté.');
+  await enterApp();
+  showToast('Appareil connecté à l’espace.');
 }
 
 async function pairWithLink(inviteToken) {
@@ -388,87 +346,110 @@ async function pairWithLink(inviteToken) {
   }
 }
 
+async function leaveSpace() {
+  if (leaving) return;
+  leaving = true;
+  try {
+    if (token) await api('/api/session', { method: 'DELETE' });
+  } catch {
+    // Leaving locally must still work if the server is unreachable.
+  }
+  token = '';
+  me = null;
+  localStorage.removeItem(TOKEN_KEY);
+  leaving = false;
+  try {
+    await startNewSpace('Tu as quitté l’espace. Un nouvel espace a été créé.');
+  } catch (error) {
+    setStatus('offline', 'Serveur indisponible');
+    showPairView(error.message || 'Impossible de créer un nouvel espace.');
+  }
+}
+
 async function init() {
   setStatus('loading', 'Connexion…');
   if (pendingPair) {
     await pairWithLink(pendingPair);
     return;
   }
+  if (!token) {
+    try {
+      await startNewSpace();
+      if (bootNotice) showToast(bootNotice, 'bad');
+    } catch (error) {
+      setStatus('offline', 'Serveur indisponible');
+      showPairView(error.message || 'Impossible de joindre le serveur Senderz.');
+    }
+    return;
+  }
   try {
     const session = await api('/api/session');
-    role = session.role;
-    if (role === 'device') {
-      me = session.device;
-      showDeviceView();
-      setStatus('online', 'Connecté');
-      await refreshData();
-      connectEvents();
-      if (bootNotice) showToast(bootNotice, 'bad');
-      return;
-    }
-    setStatus('online', 'Serveur connecté');
-    await loadHost();
-    syncHostView();
-    connectEvents();
+    me = session.device;
+    await enterApp();
     if (bootNotice) showToast(bootNotice, 'bad');
   } catch (error) {
     if (error.status === 401) {
-      reloadAsHost('Ta connexion a été révoquée. Tu es revenu à ton propre appareil.');
+      token = '';
+      localStorage.removeItem(TOKEN_KEY);
+      try {
+        await startNewSpace('Ta session a expiré. Un nouvel espace a été créé.');
+      } catch (retryError) {
+        setStatus('offline', 'Serveur indisponible');
+        showPairView(retryError.message || 'Impossible de joindre le serveur Senderz.');
+      }
       return;
     }
     setStatus('offline', 'Serveur indisponible');
-    showPairView('Impossible de joindre le serveur Senderz.');
+    showPairView(error.message || 'Impossible de joindre le serveur Senderz.');
   }
 }
 
-async function loadHost() {
-  const [infoData, devicesData, filesData] = await Promise.all([
-    api('/api/info'),
+async function loadData() {
+  const [inviteData, devicesData, filesData] = await Promise.all([
+    api('/api/invite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }),
     api('/api/devices'),
     api('/api/files'),
   ]);
-  info = infoData;
-  localAutoSave = Boolean(info.localAutoSave);
+  invite = inviteData;
   devices = devicesData.devices;
   files = filesData.files;
+  sentHistory = filesData.history || [];
   announceNewReceivedFiles(files);
-  renderTargets();
-  renderReceived();
-  renderDevices();
-  updateInboxUi();
+  renderAll();
   queuePersistReceived();
-  await loadInvite();
 }
 
 async function refreshData() {
-  if (role === 'host') {
-    const [devicesData, filesData] = await Promise.all([
-      api('/api/devices'),
-      api('/api/files'),
-    ]);
-    devices = devicesData.devices;
-    files = filesData.files;
-    announceNewReceivedFiles(files);
-    renderTargets();
-    renderReceived();
-    renderDevices();
-    updateInboxUi();
-    queuePersistReceived();
-    syncHostView();
-    return;
-  }
-  if (role === 'device') {
-    const [data, devicesData] = await Promise.all([
-      api('/api/files'),
-      api('/api/devices'),
-    ]);
-    files = data.files || [];
-    announceNewReceivedFiles(files);
-    sentHistory = data.history || [];
-    devices = devicesData.devices || [];
-    renderRemoteFiles();
-    renderHistory();
-    renderDevices();
+  if (!me || leaving) return;
+  const [devicesData, filesData] = await Promise.all([api('/api/devices'), api('/api/files')]);
+  devices = devicesData.devices;
+  files = filesData.files;
+  sentHistory = filesData.history || [];
+  announceNewReceivedFiles(files);
+  renderAll();
+  queuePersistReceived();
+}
+
+async function refreshRealtime() {
+  if (!me || leaving) return;
+  try {
+    await refreshData();
+  } catch (error) {
+    if (error.status === 401) {
+      token = '';
+      localStorage.removeItem(TOKEN_KEY);
+      try {
+        await startNewSpace('Ta session a expiré. Un nouvel espace a été créé.');
+      } catch {
+        setStatus('offline', 'Serveur indisponible');
+      }
+      return;
+    }
+    setStatus('offline', 'Reconnexion…');
   }
 }
 
@@ -486,37 +467,34 @@ async function loadInvite({ base = '' } = {}) {
 function renderInvite() {
   if (!invite) return;
   $('#pairCode').textContent = invite.code;
-  const landingCode = $('#landingPairCode');
-  if (landingCode) landingCode.textContent = invite.code;
   $('#joinUrl').value = invite.joinUrl;
-  const images = [$('#inviteQr'), $('#landingQr')].filter(Boolean);
-  for (const image of images) {
-    if (invite.qr) {
-      image.src = invite.qr;
-      image.parentElement.classList.remove('hidden');
-    } else {
-      image.removeAttribute('src');
-      image.parentElement.classList.add('hidden');
-    }
+  const qr = $('#inviteQr');
+  if (invite.qr) {
+    qr.src = invite.qr;
+    qr.parentElement.classList.remove('hidden');
+  } else {
+    qr.removeAttribute('src');
+    qr.parentElement.classList.add('hidden');
   }
-  const landingUrl = $('#landingJoinUrl');
-  if (landingUrl && !landingUrl.matches(':focus')) landingUrl.value = invite.joinUrl;
   const baseInput = $('#publicBase');
   if (!baseInput.matches(':focus')) baseInput.value = invite.base || '';
-  const hint =
-    'Stable tant que cet onglet reste ouvert. Renouvelé à sa fermeture s’il n’y a aucun appareil connecté.';
-  for (const selector of ['#inviteExpiry', '#landingExpiry']) {
-    const element = $(selector);
-    if (element) element.textContent = hint;
+  const hint = $('#inviteExpiry');
+  if (hint) {
+    hint.textContent =
+      'Stable tant que cet espace reste ouvert. Renouvelé quand tous les appareils le quittent.';
   }
 }
 
+function otherDevices() {
+  return devices.filter((device) => device.id !== (me && me.id));
+}
+
 function updateSendAvailability() {
-  const hasDevices = devices.length > 0;
+  const hasDevices = otherDevices().length > 0;
   const select = $('#targetSelect');
-  const input = $('#hostFileInput');
-  const zone = $('#hostDrop');
-  const warning = $('#hostSendWarning');
+  const input = $('#sendFileInput');
+  const zone = $('#sendDrop');
+  const warning = $('#sendWarning');
   if (!select || !input || !zone || !warning) return;
   select.disabled = !hasDevices;
   input.disabled = !hasDevices;
@@ -532,66 +510,13 @@ function renderTargets() {
   all.value = 'all';
   all.textContent = 'Tous les appareils';
   select.append(all);
-  for (const device of devices) {
+  for (const device of otherDevices()) {
     const option = document.createElement('option');
     option.value = device.id;
-    option.textContent = device.name === device.model ? device.name : `${device.name} · ${device.model}`;
+    option.textContent = device.name;
     select.append(option);
   }
   select.value = [...select.options].some((option) => option.value === current) ? current : 'all';
-  updateSendAvailability();
-}
-
-function renderReceived() {
-  const list = $('#receivedList');
-  const empty = $('#receivedEmpty');
-  list.innerHTML = '';
-  empty.classList.toggle('hidden', files.length > 0 || hasActiveIncomingTransfer());
-  for (const file of files) {
-    const item = document.createElement('li');
-    item.className = 'file-item';
-
-    const main = document.createElement('div');
-    main.className = 'file-main';
-    main.title = file.path || '';
-    const name = document.createElement('div');
-    name.className = 'file-name';
-    name.textContent = file.name;
-    const downloaded = localAutoSave || savedIds.has(file.id);
-    const status = phoneClient
-      ? 'Reçu'
-      : localAutoSave
-        ? 'Enregistré'
-        : downloaded
-          ? 'Téléchargé'
-          : 'Téléchargement…';
-    const meta = document.createElement('div');
-    meta.className = 'file-meta';
-    meta.textContent = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName} · ${status}`;
-    main.append(name, meta);
-
-    item.append(main);
-
-    if (phoneClient) {
-      let action;
-      if (iosClient && isMediaFile(file)) {
-        action = document.createElement('button');
-        action.type = 'button';
-        action.textContent = 'Dans Photos';
-        action.addEventListener('click', () => saveMediaToPhotos(file, action));
-      } else {
-        action = document.createElement('a');
-        action.textContent = iosClient ? 'Dans Fichiers' : 'Télécharger';
-        action.href = fileDownloadUrl(file);
-        action.setAttribute('download', file.name);
-      }
-      action.className = 'download small';
-      item.append(action);
-    }
-
-    list.append(item);
-  }
-  updateSaveAllButton('#receivedSaveAll');
 }
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp', 'tif', 'tiff']);
@@ -632,109 +557,12 @@ function isMediaFile(file) {
 }
 
 function fileDownloadUrl(file) {
-  const params = new URLSearchParams({
-    token,
-    device: deviceKey,
-  });
-  return `/api/files/${encodeURIComponent(file.id)}/download?${params.toString()}`;
+  const path = `/api/files/${encodeURIComponent(file.id)}/download`;
+  return token ? `${path}?token=${encodeURIComponent(token)}` : path;
 }
 
-function triggerFileDownload(file) {
-  const link = document.createElement('a');
-  link.href = fileDownloadUrl(file);
-  link.download = file.name;
-  link.rel = 'noopener';
-  document.body.append(link);
-  link.click();
-  link.remove();
-}
-
-function triggerDownload(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
-
-async function saveMediaToPhotos(file, button) {
-  const label = button.textContent;
-  button.disabled = true;
-  button.textContent = 'Préparation…';
-  let shareFile = null;
-  try {
-    shareFile = await fetchShareFile(file);
-    if (navigator.canShare && navigator.canShare({ files: [shareFile] })) {
-      await navigator.share({ files: [shareFile], title: file.name });
-      savedIds.add(file.id);
-      rememberSavedIds();
-      renderReceived();
-      renderRemoteFiles();
-      showToast('Choisis « Enregistrer dans Photos » dans le menu.');
-    } else {
-      triggerDownload(shareFile, file.name);
-      showToast('Fichier téléchargé. Enregistre-le dans Photos depuis Fichiers.', 'bad');
-    }
-  } catch (error) {
-    if (error.name !== 'AbortError') {
-      if (shareFile) {
-        triggerDownload(shareFile, file.name);
-        showToast('Fichier téléchargé. Enregistre-le dans Photos depuis Fichiers.', 'bad');
-      } else {
-        showToast(error.message || 'Impossible d’ouvrir ce fichier.', 'bad');
-      }
-    }
-  } finally {
-    button.disabled = false;
-    button.textContent = label;
-  }
-}
-
-function renderRemoteFiles() {
-  const list = $('#remoteList');
-  const empty = $('#remoteEmpty');
-  list.innerHTML = '';
-  empty.classList.toggle('hidden', files.length > 0 || hasActiveIncomingTransfer());
-  for (const file of files) {
-    const item = document.createElement('li');
-    item.className = 'file-item';
-
-    const main = document.createElement('div');
-    main.className = 'file-main';
-    const name = document.createElement('div');
-    name.className = 'file-name';
-    name.textContent = file.name;
-    const meta = document.createElement('div');
-    meta.className = 'file-meta';
-    meta.textContent = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName}`;
-    main.append(name, meta);
-
-    let action;
-    if (iosClient && isMediaFile(file)) {
-      action = document.createElement('button');
-      action.type = 'button';
-      action.className = 'download small';
-      action.textContent = 'Dans Photos';
-      action.addEventListener('click', () => saveMediaToPhotos(file, action));
-    } else {
-      action = document.createElement('a');
-      action.className = 'download small';
-      action.textContent = iosClient ? 'Dans Fichiers' : 'Télécharger';
-      action.href = fileDownloadUrl(file);
-      action.setAttribute('download', file.name);
-    }
-
-    item.append(main, action);
-    list.append(item);
-  }
-  updateSaveAllButton('#remoteSaveAll');
-}
-
-function updateSaveAllButton(selector) {
-  const button = $(selector);
+function updateSaveAllButton() {
+  const button = $('#receivedSaveAll');
   if (!button) return;
   const pending = files.some((file) => !savedIds.has(file.id));
   button.classList.toggle('hidden', !iosClient || !pending);
@@ -742,15 +570,6 @@ function updateSaveAllButton(selector) {
 
 function unsavedFiles() {
   return files.filter((file) => !savedIds.has(file.id));
-}
-
-async function fetchShareFile(file) {
-  const response = await fetch(fileDownloadUrl(file), { headers: authHeaders() });
-  if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
-  const blob = await response.blob();
-  const type =
-    blob.type && blob.type !== 'application/octet-stream' ? blob.type : fileMimeType(file.name);
-  return new File([blob], file.name, { type });
 }
 
 async function saveAllFiles(button) {
@@ -772,7 +591,6 @@ async function saveAllFiles(button) {
     for (const file of pending) savedIds.add(file.id);
     rememberSavedIds();
     renderReceived();
-    renderRemoteFiles();
     showToast(`${pending.length} fichier(s) prêt(s) à enregistrer.`);
   } catch (error) {
     if (error.name !== 'AbortError') {
@@ -781,9 +599,124 @@ async function saveAllFiles(button) {
   } finally {
     button.disabled = false;
     button.textContent = label;
-    updateSaveAllButton('#receivedSaveAll');
-    updateSaveAllButton('#remoteSaveAll');
+    updateSaveAllButton();
   }
+}
+
+async function saveMediaToPhotos(file, button) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Préparation…';
+  let shareFile = null;
+  try {
+    shareFile = await fetchShareFile(file);
+    if (navigator.canShare && navigator.canShare({ files: [shareFile] })) {
+      await navigator.share({ files: [shareFile], title: file.name });
+      savedIds.add(file.id);
+      rememberSavedIds();
+      renderReceived();
+      showToast('Choisis « Enregistrer dans Photos » dans le menu.');
+    } else {
+      triggerDownload(shareFile, file.name);
+      showToast('Fichier téléchargé. Enregistre-le dans Photos depuis Fichiers.', 'bad');
+    }
+  } catch (error) {
+    if (error.name !== 'AbortError') {
+      if (shareFile) {
+        triggerDownload(shareFile, file.name);
+        showToast('Fichier téléchargé. Enregistre-le dans Photos depuis Fichiers.', 'bad');
+      } else {
+        showToast(error.message || 'Impossible d’ouvrir ce fichier.', 'bad');
+      }
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+async function saveFileToDevice(file, button) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Préparation…';
+  let shareFile = null;
+  try {
+    shareFile = await fetchShareFile(file);
+    if (navigator.canShare && navigator.canShare({ files: [shareFile] })) {
+      await navigator.share({ files: [shareFile], title: file.name });
+      savedIds.add(file.id);
+      rememberSavedIds();
+      renderReceived();
+      showToast('Choisis « Enregistrer dans Fichiers » dans le menu.');
+    } else {
+      triggerDownload(shareFile, file.name);
+      showToast('Fichier téléchargé.', 'bad');
+    }
+  } catch (error) {
+    if (error.name !== 'AbortError') {
+      if (shareFile) {
+        triggerDownload(shareFile, file.name);
+        showToast('Fichier téléchargé.', 'bad');
+      } else {
+        showToast(error.message || 'Impossible d’ouvrir ce fichier.', 'bad');
+      }
+    }
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+function createFileItem(file, { action, meta }) {
+  const item = document.createElement('li');
+  item.className = 'file-item';
+
+  const main = document.createElement('div');
+  main.className = 'file-main';
+  const name = document.createElement('div');
+  name.className = 'file-name';
+  name.textContent = file.name;
+  const info = document.createElement('div');
+  info.className = 'file-meta';
+  info.textContent = meta;
+  main.append(name, info);
+
+  item.append(main);
+  if (action) item.append(action);
+  return item;
+}
+
+function renderReceived() {
+  const list = $('#receivedList');
+  const empty = $('#receivedEmpty');
+  list.innerHTML = '';
+  empty.classList.toggle('hidden', files.length > 0 || hasActiveIncomingTransfer());
+  for (const file of files) {
+    const status = savedIds.has(file.id) ? 'Enregistré' : 'Reçu';
+    const meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName} · ${status}`;
+    let action = null;
+    if (iosClient && isMediaFile(file)) {
+      action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'download small';
+      action.textContent = 'Dans Photos';
+      action.addEventListener('click', () => saveMediaToPhotos(file, action));
+    } else if (iosClient) {
+      action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'download small';
+      action.textContent = 'Dans Fichiers';
+      action.addEventListener('click', () => saveFileToDevice(file, action));
+    } else {
+      action = document.createElement('a');
+      action.className = 'download small';
+      action.textContent = 'Télécharger';
+      action.href = fileDownloadUrl(file);
+      action.setAttribute('download', file.name);
+    }
+    list.append(createFileItem(file, { action, meta }));
+  }
+  updateSaveAllButton();
 }
 
 function renderHistory() {
@@ -793,25 +726,22 @@ function renderHistory() {
   list.innerHTML = '';
   empty.classList.toggle('hidden', sentHistory.length > 0);
   for (const file of sentHistory) {
-    const item = document.createElement('li');
-    item.className = 'file-item';
-
-    const main = document.createElement('div');
-    main.className = 'file-main';
-    const name = document.createElement('div');
-    name.className = 'file-name';
-    name.textContent = file.name;
-    const meta = document.createElement('div');
-    meta.className = 'file-meta';
-    meta.textContent = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · Vers l’autre appareil · Envoyé`;
-    main.append(name, meta);
-
-    item.append(main);
-    list.append(item);
+    const target = file.targetDeviceId
+      ? `vers ${devices.find((device) => device.id === file.targetDeviceId)?.name || 'un appareil'}`
+      : 'vers tous les appareils';
+    const meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · ${target}`;
+    const action = document.createElement('a');
+    action.className = 'ghost small';
+    action.textContent = 'Télécharger';
+    action.href = fileDownloadUrl(file);
+    action.setAttribute('download', file.name);
+    list.append(createFileItem(file, { action, meta }));
   }
 }
 
-function renderDeviceList(list, empty, { revoke = false, markCurrent = false } = {}) {
+function renderDevices() {
+  const list = $('#deviceList');
+  const empty = $('#devicesEmpty');
   if (!list || !empty) return;
   list.innerHTML = '';
   empty.classList.toggle('hidden', devices.length > 0);
@@ -823,7 +753,7 @@ function renderDeviceList(list, empty, { revoke = false, markCurrent = false } =
     main.className = 'device-main';
     const title = document.createElement('div');
     title.className = 'device-title';
-    const current = markCurrent && me && device.id === me.id;
+    const current = me && device.id === me.id;
     title.textContent = current ? `${device.name} (vous)` : device.name;
     const meta = document.createElement('div');
     meta.className = 'device-meta';
@@ -832,141 +762,46 @@ function renderDeviceList(list, empty, { revoke = false, markCurrent = false } =
         ? `${device.model} · ${formatDate(device.lastSeenAt)}`
         : formatDate(device.lastSeenAt);
     main.append(title, meta);
-
     item.append(main);
-
-    if (revoke) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'danger small';
-      button.textContent = 'Révoquer';
-      button.addEventListener('click', async () => {
-        try {
-          await api(`/api/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' });
-          await refreshData();
-          showToast('Appareil révoqué.');
-        } catch (error) {
-          showToast(error.message, 'bad');
-        }
-      });
-      item.append(button);
-    }
-
     list.append(item);
   }
 }
 
-function renderDevices() {
-  renderDeviceList($('#deviceList'), $('#devicesEmpty'), { revoke: true });
-  renderDeviceList($('#devicePeerList'), $('#devicePeersEmpty'), { markCurrent: true });
-
-  if (!devicesLoaded) {
-    devicesLoaded = true;
-    previousDeviceCount = devices.length;
-  } else {
-    if (devices.length > previousDeviceCount && !phoneClient && !localAutoSave) {
-      showToast('Téléphone connecté. Les fichiers reçus seront téléchargés automatiquement.');
-    }
-    previousDeviceCount = devices.length;
-  }
-}
-
-async function refreshRealtime() {
-  if (!role || leaving) return;
-  try {
-    await refreshData();
-  } catch (error) {
-    if (error.status === 401) {
-      reloadAsHost('Ta connexion a été révoquée par l’autre appareil.');
-      return;
-    }
-    setStatus('offline', 'Reconnexion…');
-  }
-}
-
-function startRealtimeFallback() {
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(() => {
-    if (!document.hidden) refreshRealtime();
-  }, 4000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshRealtime();
-  });
-  window.addEventListener('focus', () => refreshRealtime());
-  window.addEventListener('online', () => {
-    refreshRealtime();
-    if (!events || events.readyState === EventSource.CLOSED) connectEvents();
-  });
-}
-
-function connectEvents() {
-  if (events) events.close();
-  const params = new URLSearchParams();
-  if (token) params.set('token', token);
-  params.set('device', deviceKey);
-  const query = params.toString();
-  events = new EventSource(`/api/events${query ? `?${query}` : ''}`);
-  events.addEventListener('refresh', () => {
-    refreshRealtime();
-  });
-  events.addEventListener('transfer', (event) => {
-    try {
-      const data = JSON.parse(event.data);
-      renderIncomingTransfer(data);
-      renderOutgoingTransfer(data);
-    } catch {
-      // ignore malformed transfer events
-    }
-  });
-  events.onerror = () => setStatus('offline', 'Reconnexion…');
-  events.onopen = () => {
-    setStatus('online', role === 'host' ? 'Serveur connecté' : 'Connecté');
-    if (role === 'host') loadInvite().catch(() => {});
-  };
+function renderAll() {
+  renderInvite();
+  renderTargets();
+  renderReceived();
+  renderHistory();
+  renderDevices();
+  updateReceivedHint();
+  updateSendAvailability();
 }
 
 function canReceiveTransfer(data) {
-  if (!data || !data.id) return false;
-  if (role === 'host') return data.direction === 'toPc';
-  if (role === 'device') {
-    if (data.direction !== 'toPhone') return false;
-    return !data.targetDeviceId || !me || data.targetDeviceId === me.id;
-  }
-  return false;
+  if (!data || !data.id || !me) return false;
+  if (data.fromDeviceId && data.fromDeviceId === me.id) return false;
+  return !data.targetDeviceId || data.targetDeviceId === me.id;
 }
 
 function announceNewReceivedFiles(incoming) {
-  const received = incoming.filter((file) =>
-    canReceiveTransfer({
-      id: file.id,
-      direction: file.direction,
-      targetDeviceId: file.targetDeviceId,
-    }),
-  );
   if (!filesInitialized) {
-    for (const file of received) announcedFileIds.add(file.id);
+    for (const file of incoming) announcedFileIds.add(file.id);
     filesInitialized = true;
     return;
   }
-  for (const file of received) {
+  for (const file of incoming) {
     if (announcedFileIds.has(file.id)) continue;
     announcedFileIds.add(file.id);
     renderIncomingTransfer({
       id: file.id,
       fileId: file.id,
       name: file.name,
-      direction: file.direction,
+      fromDeviceId: file.ownerDeviceId,
       targetDeviceId: file.targetDeviceId,
       status: 'done',
       percent: 100,
     });
   }
-}
-
-function incomingTransferList() {
-  if (role === 'host') return $('#receivedList');
-  if (role === 'device') return $('#remoteList');
-  return null;
 }
 
 function hasActiveIncomingTransfer() {
@@ -976,7 +811,7 @@ function hasActiveIncomingTransfer() {
 
 function mountIncomingTransfer() {
   const box = $('#incomingTransfer');
-  const list = incomingTransferList();
+  const list = $('#receivedList');
   if (!box || !list) return null;
   const card = list.closest('.card');
   if (card && box.parentElement !== card) card.insertBefore(box, list);
@@ -987,8 +822,7 @@ function hideIncomingTransfer(delay = 0) {
   clearTimeout(incomingTransferTimer);
   incomingTransferTimer = setTimeout(() => {
     $('#incomingTransfer').classList.add('hidden');
-    if (role === 'host') renderReceived();
-    else if (role === 'device') renderRemoteFiles();
+    renderReceived();
   }, delay);
 }
 
@@ -999,9 +833,7 @@ function renderIncomingTransfer(data) {
     !iosClient &&
     data.status === 'uploading' &&
     data.id &&
-    !liveDownloadIds.has(data.id) &&
-    ((role === 'host' && !localAutoSave && data.direction === 'toPc') ||
-      (role === 'device' && data.direction === 'toPhone'));
+    !liveDownloadIds.has(data.id);
   if (shouldStream) {
     liveDownloadIds.add(data.id);
     triggerFileDownload({ id: data.id, name: data.name });
@@ -1018,7 +850,7 @@ function renderIncomingTransfer(data) {
   const label = $('#incomingTransferLabel');
   const value = $('#incomingTransferValue');
   const bar = $('#incomingTransferBar');
-  const empty = role === 'host' ? $('#receivedEmpty') : $('#remoteEmpty');
+  const empty = $('#receivedEmpty');
   const percent = Number.isFinite(data.percent) ? Math.max(0, Math.min(100, data.percent)) : null;
 
   box.dataset.state = data.status === 'error' ? 'error' : data.status === 'done' ? 'done' : 'active';
@@ -1044,33 +876,69 @@ function renderIncomingTransfer(data) {
 }
 
 function isOutgoingTransfer(data) {
-  if (!data || !data.id) return false;
-  if (role === 'host') return data.direction === 'toPhone' && !data.fromDeviceId;
-  if (role === 'device') return data.direction === 'toPc' && me && data.fromDeviceId === me.id;
-  return false;
+  return Boolean(data && data.id && me && data.fromDeviceId === me.id);
 }
 
 function renderOutgoingTransfer(data) {
   if (!isOutgoingTransfer(data)) return;
-  const prefix = role === 'host' ? 'host' : 'device';
   const name = data.name || 'fichier';
   if (data.status === 'uploading') {
     const percent = Number.isFinite(data.percent) ? Math.max(0, Math.min(100, data.percent)) : 0;
-    showUploadProgress(prefix, `Envoi · ${name}`, percent);
+    showUploadProgress(`Envoi · ${name}`, percent);
   } else if (data.status === 'done') {
-    showUploadProgress(prefix, `Envoi terminé · ${name}`, 100);
+    showUploadProgress(`Envoi terminé · ${name}`, 100);
   }
 }
 
-function showUploadProgress(prefix, label, percent) {
-  $(`#${prefix}Progress`).classList.remove('hidden');
-  $(`#${prefix}ProgressLabel`).textContent = label;
-  $(`#${prefix}ProgressValue`).textContent = `${Math.round(percent)} %`;
-  $(`#${prefix}ProgressBar`).value = percent;
+function showUploadProgress(label, percent) {
+  $('#sendProgress').classList.remove('hidden');
+  $('#sendProgressLabel').textContent = label;
+  $('#sendProgressValue').textContent = `${Math.round(percent)} %`;
+  $('#sendProgressBar').value = percent;
 }
 
-function hideUploadProgress(prefix) {
-  setTimeout(() => $(`#${prefix}Progress`).classList.add('hidden'), 900);
+function hideUploadProgress() {
+  setTimeout(() => $('#sendProgress').classList.add('hidden'), 900);
+}
+
+function connectEvents() {
+  if (events) events.close();
+  const params = new URLSearchParams();
+  if (token) params.set('token', token);
+  const query = params.toString();
+  events = new EventSource(`/api/events${query ? `?${query}` : ''}`);
+  events.addEventListener('refresh', () => {
+    refreshRealtime();
+  });
+  events.addEventListener('transfer', (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      renderIncomingTransfer(data);
+      renderOutgoingTransfer(data);
+    } catch {
+      // ignore malformed transfer events
+    }
+  });
+  events.onerror = () => setStatus('offline', 'Reconnexion…');
+  events.onopen = () => {
+    setStatus('online', 'Connecté');
+    loadInvite().catch(() => {});
+  };
+}
+
+function startRealtimeFallback() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => {
+    if (!document.hidden) refreshRealtime();
+  }, 4000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshRealtime();
+  });
+  window.addEventListener('focus', () => refreshRealtime());
+  window.addEventListener('online', () => {
+    refreshRealtime();
+    if (!events || events.readyState === EventSource.CLOSED) connectEvents();
+  });
 }
 
 function uploadOne(file, target) {
@@ -1080,7 +948,6 @@ function uploadOne(file, target) {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/files?${params.toString()}`);
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-    xhr.setRequestHeader('X-Senderz-Device', deviceKey);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.onload = () => {
       let data = null;
@@ -1092,7 +959,12 @@ function uploadOne(file, target) {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(data.file);
       } else if (xhr.status === 401) {
-        reloadAsHost('Ta connexion a été révoquée par l’autre appareil.');
+        token = '';
+        localStorage.removeItem(TOKEN_KEY);
+        startNewSpace('Ta session a expiré. Un nouvel espace a été créé.').catch(() => {
+          setStatus('offline', 'Serveur indisponible');
+        });
+        reject(new Error('Session expirée'));
       } else {
         reject(new Error(data.error || `Échec de l’envoi (${xhr.status})`));
       }
@@ -1102,19 +974,19 @@ function uploadOne(file, target) {
   });
 }
 
-async function sendFiles(fileList, { prefix, target }) {
+async function sendFiles(fileList, { target }) {
   if (uploading) return;
   const selected = [...fileList];
   if (!selected.length) return;
-  if (role === 'host' && devices.length === 0) {
-    showToast('Aucun appareil appairé. Connecte d’abord un téléphone.', 'bad');
+  if (!otherDevices().length) {
+    showToast('Aucun autre appareil. Partage ton code pour en connecter un.', 'bad');
     return;
   }
   uploading = true;
   try {
     for (let index = 0; index < selected.length; index += 1) {
       const file = selected[index];
-      showUploadProgress(prefix, `Envoi ${index + 1}/${selected.length} · ${file.name}`, 0);
+      showUploadProgress(`Envoi ${index + 1}/${selected.length} · ${file.name}`, 0);
       await uploadOne(file, target);
     }
     showToast(`${selected.length} fichier(s) envoyé(s).`);
@@ -1123,21 +995,18 @@ async function sendFiles(fileList, { prefix, target }) {
     showToast(error.message, 'bad');
   } finally {
     uploading = false;
-    hideUploadProgress(prefix);
+    hideUploadProgress();
   }
 }
 
-function bindDropzone(zoneId, inputId, prefix) {
+function bindDropzone(zoneId, inputId) {
   const zone = $(`#${zoneId}`);
   const input = $(`#${inputId}`);
 
   input.addEventListener('change', async () => {
     const selected = [...input.files];
     input.value = '';
-    await sendFiles(selected, {
-      prefix,
-      target: role === 'host' ? $('#targetSelect').value : null,
-    });
+    await sendFiles(selected, { target: $('#targetSelect').value });
   });
 
   for (const eventName of ['dragenter', 'dragover']) {
@@ -1153,10 +1022,7 @@ function bindDropzone(zoneId, inputId, prefix) {
     });
   }
   zone.addEventListener('drop', async (event) => {
-    await sendFiles(event.dataTransfer.files, {
-      prefix,
-      target: role === 'host' ? $('#targetSelect').value : null,
-    });
+    await sendFiles(event.dataTransfer.files, { target: $('#targetSelect').value });
   });
 }
 
@@ -1176,59 +1042,13 @@ function bindUi() {
     }
   });
 
-  $('#connectForm').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const code = $('#connectCodeInput').value.trim();
-    const error = $('#connectError');
-    if (!/^\d{6}$/.test(code)) {
-      error.textContent = 'Le code doit contenir 6 chiffres.';
-      error.classList.remove('hidden');
-      return;
-    }
-    try {
-      await pairDevice({ code });
-      stripUrlParams(['pair']);
-    } catch (pairError) {
-      error.textContent = pairError.message;
-      error.classList.remove('hidden');
-    }
-  });
-
-  $('#copyLandingJoinUrl').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText($('#landingJoinUrl').value);
-      showToast('Lien copié.');
-    } catch {
-      $('#landingJoinUrl').select();
-      document.execCommand('copy');
-      showToast('Lien copié.');
-    }
-  });
-
-  $('#copyLandingPairCode').addEventListener('click', async () => {
-    const code = $('#landingPairCode').textContent.trim();
-    try {
-      await navigator.clipboard.writeText(code);
-    } catch {
-      const area = document.createElement('textarea');
-      area.value = code;
-      area.setAttribute('readonly', '');
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.append(area);
-      area.select();
-      document.execCommand('copy');
-      area.remove();
-    }
-    showToast('Code copié.');
-  });
-
   $('#pairBackBtn').addEventListener('click', () => {
-    if (token) leaveDeviceSession();
-    else reloadAsHost();
+    if (me) showAppView();
+    else location.reload();
   });
 
-  $('#forgetBtn').addEventListener('click', leaveDeviceSession);
+  $('#forgetBtn').addEventListener('click', leaveSpace);
+  $('#openPairBtn').addEventListener('click', () => showPairView());
 
   $('#applyBase').addEventListener('click', async () => {
     try {
@@ -1250,13 +1070,9 @@ function bindUi() {
     }
   });
 
-  for (const selector of ['#receivedSaveAll', '#remoteSaveAll']) {
-    const button = $(selector);
-    if (button) button.addEventListener('click', () => saveAllFiles(button));
-  }
+  $('#receivedSaveAll').addEventListener('click', () => saveAllFiles($('#receivedSaveAll')));
 
-  bindDropzone('hostDrop', 'hostFileInput', 'host');
-  bindDropzone('deviceDrop', 'deviceFileInput', 'device');
+  bindDropzone('sendDrop', 'sendFileInput');
 }
 
 applyLocalOnlyUi();

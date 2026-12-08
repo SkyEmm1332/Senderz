@@ -3,9 +3,9 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { BROWSER_SAVE, INBOX_DIR, MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
-import { createDevice, getDevice, hostDevice, listDevices, revokeDevice } from './devices.js';
-import { clientIp, requireActor, requireHost, resolveActor } from './auth.js';
+import { MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
+import { createDevice, getDevice, listDevices, revokeDevice } from './devices.js';
+import { clientIp, requireActor, resolveActor } from './auth.js';
 import { addEventClient, broadcastRefresh, broadcastTransfer } from './events.js';
 import {
   canAccessFile,
@@ -18,6 +18,7 @@ import {
   saveUpload,
 } from './files.js';
 import { findInvite, getInvite } from './pairing.js';
+import { ensureRoom } from './rooms.js';
 import { isLocalHostname, lanUrls, normalizeBase, requestOrigin } from './network.js';
 
 const PAIR_LIMIT = 20;
@@ -79,35 +80,29 @@ export function createApp() {
     res.json({ ok: true, name: 'Senderz', version: '1.0.0' });
   });
 
-  app.get('/api/session', (req, res) => {
-    const actor = resolveActor(req);
-    if (!actor) {
-      return res.status(401).json({ error: 'Session expirée ou révoquée' });
-    }
-    if (actor.role === 'host') {
-      return res.json({ role: 'host', code: actor.roomCode });
-    }
-    return res.json({ role: 'device', device: actor.device });
-  });
-
-  app.delete('/api/session', requireActor, (req, res) => {
-    if (req.actor.role === 'device') {
-      revokeDevice(req.actor.device.id, req.actor.roomId);
-      broadcastRefresh('devices', req.actor.roomId);
-    }
-    return res.status(204).end();
-  });
-
-  app.get('/api/info', requireHost, (req, res) => {
-    res.json({
-      name: 'Senderz',
-      inboxDir: INBOX_DIR,
-      urls: lanUrls(),
-      localAutoSave: !BROWSER_SAVE,
+  app.post('/api/register', (req, res) => {
+    const { name, model } = req.body || {};
+    const roomId = crypto.randomBytes(16).toString('hex');
+    const room = ensureRoom(roomId);
+    const created = createDevice({ name, model, roomId: room.id });
+    return res.status(201).json({
+      device: created.device,
+      token: created.token,
+      room: { code: room.code },
     });
   });
 
-  app.post('/api/invite', requireHost, async (req, res) => {
+  app.get('/api/session', requireActor, (req, res) => {
+    res.json({ device: req.actor.device });
+  });
+
+  app.delete('/api/session', requireActor, (req, res) => {
+    revokeDevice(req.actor.device.id, req.actor.roomId);
+    broadcastRefresh('devices', req.actor.roomId);
+    return res.status(204).end();
+  });
+
+  app.post('/api/invite', requireActor, async (req, res) => {
     const invite = getInvite(req.actor.roomId);
     const base = chooseBase(req);
     const joinUrl = `${base}/?pair=${invite.token}`;
@@ -143,23 +138,23 @@ export function createApp() {
   });
 
   app.get('/api/devices', requireActor, (req, res) => {
-    const devices = listDevices(req.actor.roomId);
-    if (req.actor.role === 'device') devices.unshift(hostDevice(req.actor.roomId));
-    res.json({ devices });
+    res.json({ devices: listDevices(req.actor.roomId) });
   });
 
-  app.delete('/api/devices/:id', requireHost, (req, res) => {
-    if (!revokeDevice(req.params.id, req.actor.roomId)) {
-      return res.status(404).json({ error: 'Appareil introuvable' });
+  app.delete('/api/devices/:id', requireActor, (req, res) => {
+    if (req.params.id !== req.actor.device.id) {
+      return res.status(403).json({ error: 'Tu ne peux retirer que ton propre appareil' });
     }
+    revokeDevice(req.actor.device.id, req.actor.roomId);
     broadcastRefresh('devices', req.actor.roomId);
     return res.status(204).end();
   });
 
   app.get('/api/files', requireActor, (req, res) => {
-    const payload = { role: req.actor.role, files: listFiles(req.actor) };
-    if (req.actor.role === 'device') payload.history = listSentFiles(req.actor);
-    res.json(payload);
+    res.json({
+      files: listFiles(req.actor),
+      history: listSentFiles(req.actor),
+    });
   });
 
   app.post('/api/files', requireActor, async (req, res, next) => {
@@ -171,35 +166,28 @@ export function createApp() {
       return res.status(413).json({ error: 'Fichier trop volumineux' });
     }
 
-    let direction;
-    let targetDeviceId = null;
-
-    if (req.actor.role === 'host') {
-      direction = 'toPhone';
-      const availableDevices = listDevices(req.actor.roomId);
-      if (!availableDevices.length) {
-        return res.status(400).json({ error: 'Aucun appareil appairé' });
-      }
-      const target = String(req.query.target || '').trim();
-      if (target && target !== 'all') {
-        if (!getDevice(target, req.actor.roomId)) {
-          return res.status(400).json({ error: 'Destinataire introuvable' });
-        }
-        targetDeviceId = target;
-      }
-    } else {
-      direction = 'toPc';
+    const roomId = req.actor.roomId;
+    const others = listDevices(roomId).filter((device) => device.id !== req.actor.device.id);
+    if (!others.length) {
+      return res.status(400).json({ error: 'Aucun autre appareil connecté' });
     }
 
-    const roomId = req.actor.roomId;
-    const owner = req.actor.role === 'host' ? { name: 'Ordinateur' } : req.actor.device;
+    let targetDeviceId = null;
+    const target = String(req.query.target || '').trim();
+    if (target && target !== 'all') {
+      if (!others.some((device) => device.id === target)) {
+        return res.status(400).json({ error: 'Destinataire introuvable' });
+      }
+      targetDeviceId = target;
+    }
+
+    const owner = req.actor.device;
     const transfer = {
       id: crypto.randomUUID(),
       name,
-      direction,
       targetDeviceId,
-      fromDeviceId: owner.id || null,
-      fromName: owner.name || 'Ordinateur',
+      fromDeviceId: owner.id,
+      fromName: owner.name,
       status: 'uploading',
       loaded: 0,
       size: contentLength || null,
@@ -219,7 +207,6 @@ export function createApp() {
         id: transfer.id,
         stream: req,
         name,
-        direction,
         owner,
         targetDeviceId,
         roomId,

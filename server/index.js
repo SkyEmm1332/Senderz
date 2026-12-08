@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { createApp } from './app.js';
-import { HOST, INBOX_DIR, PORT, TEMP_DIR, ensureDirs } from './config.js';
+import { HOST, OUTBOX_DIR, PORT, TEMP_DIR, ensureDirs } from './config.js';
 import { closeEvents } from './events.js';
 import { lanUrls } from './network.js';
 
@@ -24,7 +24,7 @@ server.listen(PORT, HOST, () => {
   console.log(`Senderz démarré sur le port ${PORT}`);
   console.log(`Ordinateur : http://localhost:${PORT}`);
   for (const url of lanUrls(PORT)) console.log(`Téléphone  : ${url}`);
-  console.log(`Réception  : ${INBOX_DIR}`);
+  console.log(`Stockage   : ${OUTBOX_DIR}`);
 });
 
 function shutdown() {

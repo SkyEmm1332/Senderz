@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,10 +8,9 @@ import test from 'node:test';
 
 const tmp = await mkdtemp(path.join(os.tmpdir(), 'senderz-test-'));
 process.env.SENDERZ_DATA = path.join(tmp, 'data');
-process.env.SENDERZ_INBOX = path.join(tmp, 'inbox');
 process.env.SENDERZ_PUBLIC_URL = 'http://127.0.0.1:4790';
 
-const { INBOX_DIR } = await import('../server/config.js');
+const { OUTBOX_DIR } = await import('../server/config.js');
 const { createApp } = await import('../server/app.js');
 
 const server = createServer(createApp());
@@ -34,254 +33,259 @@ function authHeaders(token, extra = {}) {
   return { Authorization: `Bearer ${token}`, ...extra };
 }
 
-test('appairage puis transfert téléphone vers PC', async (t) => {
+async function register(name, model = 'Test') {
+  const result = await json('/api/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, model }),
+  });
+  assert.equal(result.response.status, 201);
+  return result.data;
+}
+
+async function invite(token) {
+  return json('/api/invite', {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/json' }),
+    body: '{}',
+  });
+}
+
+async function pairDevice(code, name, model = 'Test') {
+  const result = await json('/api/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, name, model }),
+  });
+  assert.equal(result.response.status, 201);
+  return result.data;
+}
+
+async function listDevices(token) {
+  return json('/api/devices', { headers: authHeaders(token) });
+}
+
+async function listFiles(token) {
+  return json('/api/files', { headers: authHeaders(token) });
+}
+
+async function upload(token, name, body, target = '') {
+  const params = new URLSearchParams({ name });
+  if (target) params.set('target', target);
+  const response = await fetch(`${base}/api/files?${params.toString()}`, {
+    method: 'POST',
+    headers: authHeaders(token, { 'Content-Type': 'application/octet-stream' }),
+    body: Buffer.from(body),
+  });
+  const data = await response.json();
+  return { response, data };
+}
+
+function openEvents(token) {
+  const controller = new AbortController();
+  const ready = fetch(`${base}/api/events?token=${encodeURIComponent(token)}`, {
+    signal: controller.signal,
+  }).then((response) => {
+    assert.equal(response.status, 200);
+    return response.body.getReader();
+  });
+  return { controller, ready };
+}
+
+async function nextTransfer(reader, predicate, timeout = 5000) {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop();
+    for (const block of blocks) {
+      if (!block.startsWith('event: transfer')) continue;
+      const data = block
+        .split('\n')
+        .find((line) => line.startsWith('data: '))
+        ?.slice(6);
+      if (!data) continue;
+      const transfer = JSON.parse(data);
+      if (predicate(transfer)) return transfer;
+    }
+  }
+  throw new Error('Événement de transfert manquant');
+}
+
+test('un appareil crée un espace et obtient un code', async () => {
   const health = await json('/api/health');
   assert.equal(health.response.status, 200);
   assert.equal(health.data.name, 'Senderz');
 
-  const session = await json('/api/session');
-  assert.equal(session.data.role, 'host');
+  const anonymous = await json('/api/session');
+  assert.equal(anonymous.response.status, 401);
 
-  const info = await json('/api/info');
-  assert.equal(info.data.localAutoSave, true);
+  const created = await register('Mon téléphone', 'iPhone');
+  assert.ok(created.token);
+  assert.equal(created.device.name, 'Mon téléphone');
+  assert.match(created.room.code, /^\d{6}$/);
 
-  const remoteSession = await json('/api/session', {
-    headers: { 'x-forwarded-for': '203.0.113.10' },
-  });
-  assert.equal(remoteSession.data.role, 'host');
+  const session = await json('/api/session', { headers: authHeaders(created.token) });
+  assert.equal(session.response.status, 200);
+  assert.equal(session.data.device.id, created.device.id);
 
-  const proxiedInfo = await json('/api/info', {
-    headers: { 'x-forwarded-for': '203.0.113.10' },
-  });
-  assert.equal(proxiedInfo.response.status, 200);
-  assert.equal(proxiedInfo.data.localAutoSave, true);
+  const createdInvite = await invite(created.token);
+  assert.equal(createdInvite.response.status, 200);
+  assert.match(createdInvite.data.code, /^\d{6}$/);
+  assert.match(createdInvite.data.joinUrl, /\?pair=[a-z0-9]{33,}$/);
+});
 
-  const invite = await json('/api/invite', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  assert.equal(invite.response.status, 200);
-  assert.match(invite.data.code, /^\d{6}$/);
-  assert.match(invite.data.joinUrl, /\?pair=[a-z0-9]{33,}$/);
+test('deux appareils partagent le même espace et le même écran', async () => {
+  const alpha = await register('Alpha');
+  const firstInvite = await invite(alpha.token);
+  const beta = await pairDevice(firstInvite.data.code, 'Beta');
 
-  const pair = await json('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      code: invite.data.code,
-      name: 'Pixel de test',
-      model: 'Pixel 8',
-    }),
-  });
-  assert.equal(pair.response.status, 201);
-  assert.ok(pair.data.token);
-  assert.equal(pair.data.device.name, 'Pixel de test');
+  const alphaDevices = await listDevices(alpha.token);
+  const betaDevices = await listDevices(beta.token);
+  assert.equal(alphaDevices.data.devices.length, 2);
+  assert.equal(betaDevices.data.devices.length, 2);
+  assert.ok(alphaDevices.data.devices.some((device) => device.id === beta.device.id));
+  assert.ok(betaDevices.data.devices.some((device) => device.id === alpha.device.id));
 
-  const deviceToken = pair.data.token;
-  const deviceId = pair.data.device.id;
+  const alphaInvite = await invite(alpha.token);
+  const betaInvite = await invite(beta.token);
+  assert.equal(alphaInvite.data.code, betaInvite.data.code);
+  assert.equal(alphaInvite.data.joinUrl, betaInvite.data.joinUrl);
+});
 
-  const deviceDevices = await json('/api/devices', { headers: authHeaders(deviceToken) });
-  assert.equal(deviceDevices.response.status, 200);
-  assert.ok(deviceDevices.data.devices.some((device) => device.id === deviceId));
-  assert.ok(deviceDevices.data.devices.some((device) => device.isHost && device.name === 'Ordinateur'));
+test('chaque nouvel espace est isolé', async () => {
+  const alpha = await register('Alpha isolé');
+  const beta = await register('Beta isolé');
 
-  const upload = await fetch(`${base}/api/files?name=bonjour.txt`, {
-    method: 'POST',
-    headers: authHeaders(deviceToken, { 'Content-Type': 'application/octet-stream' }),
-    body: Buffer.from('bonjour depuis le telephone'),
-  });
-  const uploaded = await upload.json();
-  assert.equal(upload.status, 201);
-  assert.ok(uploaded.file.path.startsWith(INBOX_DIR));
-  assert.equal(await readFile(uploaded.file.path, 'utf8'), 'bonjour depuis le telephone');
+  const alphaInvite = await invite(alpha.token);
+  const betaInvite = await invite(beta.token);
+  assert.notEqual(alphaInvite.data.code, betaInvite.data.code);
 
-  const hostFiles = await json('/api/files');
-  assert.equal(hostFiles.data.files.length, 1);
-  assert.equal(hostFiles.data.files[0].name, 'bonjour.txt');
+  const alphaDevices = await listDevices(alpha.token);
+  const betaDevices = await listDevices(beta.token);
+  assert.equal(alphaDevices.data.devices.length, 1);
+  assert.equal(betaDevices.data.devices.length, 1);
+  assert.ok(!betaDevices.data.devices.some((device) => device.id === alpha.device.id));
+});
 
-  const deviceFiles = await json('/api/files', { headers: authHeaders(deviceToken) });
-  assert.equal(deviceFiles.data.files.length, 0);
-  assert.equal(deviceFiles.data.history.length, 1);
-  assert.equal(deviceFiles.data.history[0].name, 'bonjour.txt');
+test('un transfert fonctionne dans les deux sens entre appareils égaux', async () => {
+  const alpha = await register('Alpha transfert');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta transfert');
 
-  const toPhone = await fetch(`${base}/api/files?name=depuis-pc.txt&target=${deviceId}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/octet-stream' },
-    body: Buffer.from('fichier du PC'),
-  });
-  const sent = await toPhone.json();
-  assert.equal(toPhone.status, 201);
+  const first = await upload(alpha.token, 'de-alpha.txt', 'contenu alpha');
+  assert.equal(first.response.status, 201);
+  assert.equal(first.data.file.ownerDeviceId, alpha.device.id);
 
-  const deviceFilesAgain = await json('/api/files', { headers: authHeaders(deviceToken) });
-  assert.equal(deviceFilesAgain.data.files.length, 1);
-  assert.equal(deviceFilesAgain.data.files[0].name, 'depuis-pc.txt');
+  const betaFiles = await listFiles(beta.token);
+  const alphaFiles = await listFiles(alpha.token);
+  assert.equal(betaFiles.data.files.length, 1);
+  assert.equal(alphaFiles.data.files.length, 0);
+  assert.equal(alphaFiles.data.history.length, 1);
+  assert.equal(alphaFiles.data.history[0].name, 'de-alpha.txt');
 
   const download = await fetch(
-    `${base}/api/files/${sent.file.id}/download?token=${encodeURIComponent(deviceToken)}`,
+    `${base}/api/files/${first.data.file.id}/download?token=${encodeURIComponent(beta.token)}`,
   );
   assert.equal(download.status, 200);
-  assert.equal(await download.text(), 'fichier du PC');
+  assert.equal(await download.text(), 'contenu alpha');
+
+  const second = await upload(beta.token, 'de-beta.txt', 'contenu beta', alpha.device.id);
+  assert.equal(second.response.status, 201);
+  assert.equal(second.data.file.targetDeviceId, alpha.device.id);
+
+  const alphaFilesAgain = await listFiles(alpha.token);
+  assert.equal(alphaFilesAgain.data.files.length, 1);
+  assert.equal(alphaFilesAgain.data.files[0].name, 'de-beta.txt');
+
+  const alphaDownload = await fetch(
+    `${base}/api/files/${second.data.file.id}/download?token=${encodeURIComponent(alpha.token)}`,
+  );
+  assert.equal(alphaDownload.status, 200);
+  assert.equal(await alphaDownload.text(), 'contenu beta');
+});
+
+test('un fichier ciblé reste invisible pour les autres appareils', async () => {
+  const alpha = await register('Alpha ciblé');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta ciblé');
+  const gamma = await pairDevice(alphaInvite.data.code, 'Gamma ciblé');
+
+  const sent = await upload(beta.token, 'pour-gamma.txt', 'secret', gamma.device.id);
+  assert.equal(sent.response.status, 201);
+
+  const gammaFiles = await listFiles(gamma.token);
+  const alphaFiles = await listFiles(alpha.token);
+  assert.equal(gammaFiles.data.files.length, 1);
+  assert.equal(alphaFiles.data.files.length, 0);
 
   const forbidden = await fetch(
-    `${base}/api/files/${uploaded.file.id}/download?token=${encodeURIComponent(deviceToken)}`,
+    `${base}/api/files/${sent.data.file.id}/download?token=${encodeURIComponent(alpha.token)}`,
   );
   assert.equal(forbidden.status, 404);
-
-  t.diagnostic(`réception: ${uploaded.file.path}`);
 });
 
 test('la progression de transfert est diffusée au destinataire', async () => {
-  const hostHeaders = { 'x-senderz-device': 'progression-host' };
-  const invite = await json('/api/invite', {
-    method: 'POST',
-    headers: { ...hostHeaders, 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const pair = await json('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone progression', model: 'Test' }),
-  });
+  const alpha = await register('Alpha progression');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta progression');
 
-  const controller = new AbortController();
-  const events = await fetch(
-    `${base}/api/events?token=${encodeURIComponent(pair.data.token)}&device=progression-device`,
-    { signal: controller.signal },
+  const events = openEvents(beta.token);
+  const reader = await events.ready;
+  const transferEvent = nextTransfer(
+    reader,
+    (transfer) => transfer.fromDeviceId === alpha.device.id && transfer.status === 'done',
   );
-  assert.equal(events.status, 200);
-  const reader = events.body.getReader();
 
-  const transferEvent = (async () => {
-    const decoder = new TextDecoder();
-    let buffer = '';
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const blocks = buffer.split('\n\n');
-      buffer = blocks.pop();
-      for (const block of blocks) {
-        if (!block.startsWith('event: transfer')) continue;
-        const data = block
-          .split('\n')
-          .find((line) => line.startsWith('data: '))
-          ?.slice(6);
-        if (!data) continue;
-        const transfer = JSON.parse(data);
-        if (transfer.direction === 'toPhone' && transfer.status === 'done') return transfer;
-      }
-    }
-    throw new Error('Événement de progression manquant');
-  })();
-
-  const upload = await fetch(
-    `${base}/api/files?name=progress.txt&target=${pair.data.device.id}`,
-    {
-      method: 'POST',
-      headers: { ...hostHeaders, 'Content-Type': 'application/octet-stream' },
-      body: Buffer.from('progression de réception'),
-    },
-  );
-  assert.equal(upload.status, 201);
+  const sent = await upload(alpha.token, 'progress.txt', 'progression');
+  assert.equal(sent.response.status, 201);
 
   const transfer = await transferEvent;
-  controller.abort();
+  events.controller.abort();
   assert.equal(transfer.name, 'progress.txt');
-  assert.equal(transfer.status, 'done');
   assert.equal(transfer.percent, 100);
 });
 
-test('le destinataire reçoit l’état récent après une connexion tardive', async () => {
-  const hostHeaders = { 'x-senderz-device': 'late-progress-host' };
-  const invite = await json('/api/invite', {
-    method: 'POST',
-    headers: { ...hostHeaders, 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const pair = await json('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      code: invite.data.code,
-      name: 'Téléphone tardif',
-      model: 'Test',
-    }),
-  });
+test('un destinataire tardif reçoit l’état récent', async () => {
+  const alpha = await register('Alpha tardif');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta tardif');
 
-  const upload = await fetch(`${base}/api/files?name=late.txt`, {
-    method: 'POST',
-    headers: authHeaders(pair.data.token, { 'Content-Type': 'application/octet-stream' }),
-    body: Buffer.from('progression déjà terminée'),
-  });
-  assert.equal(upload.status, 201);
+  const sent = await upload(alpha.token, 'late.txt', 'déjà terminé');
+  assert.equal(sent.response.status, 201);
 
-  const controller = new AbortController();
-  const events = await fetch(`${base}/api/events?device=late-progress-host`, {
-    signal: controller.signal,
-  });
-  assert.equal(events.status, 200);
-  const reader = events.body.getReader();
-
-  const transferEvent = (async () => {
-    const decoder = new TextDecoder();
-    let buffer = '';
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const blocks = buffer.split('\n\n');
-      buffer = blocks.pop();
-      for (const block of blocks) {
-        if (!block.startsWith('event: transfer')) continue;
-        const data = block
-          .split('\n')
-          .find((line) => line.startsWith('data: '))
-          ?.slice(6);
-        if (!data) continue;
-        const transfer = JSON.parse(data);
-        if (transfer.direction === 'toPc' && transfer.status === 'done') return transfer;
-      }
-    }
-    throw new Error('Événement de transfert récent manquant');
-  })();
-
-  const transfer = await transferEvent;
-  controller.abort();
+  const events = openEvents(beta.token);
+  const reader = await events.ready;
+  const transfer = await nextTransfer(
+    reader,
+    (entry) => entry.fileId === sent.data.file.id && entry.status === 'done',
+  );
+  events.controller.abort();
   assert.equal(transfer.name, 'late.txt');
   assert.equal(transfer.percent, 100);
 });
 
 test('le téléchargement commence avant la fin de l’envoi', async () => {
-  const hostHeaders = { 'x-senderz-device': 'live-download-host' };
-  const invite = await json('/api/invite', {
-    method: 'POST',
-    headers: { ...hostHeaders, 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const pair = await json('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone direct', model: 'Test' }),
-  });
+  const alpha = await register('Alpha direct');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta direct');
 
-  const controller = new AbortController();
-  const events = await fetch(`${base}/api/events?device=live-download-host`, {
-    signal: controller.signal,
-  });
-  const reader = events.body.getReader();
+  const events = openEvents(beta.token);
+  const reader = await events.ready;
   const size = 1024 * 1024;
   const chunk = 32 * 1024;
   let uploadFinished = false;
 
-  const upload = new Promise((resolve, reject) => {
+  const uploadPromise = new Promise((resolve, reject) => {
     const req = httpRequest(
       `${base}/api/files?name=direct.bin`,
       {
         method: 'POST',
-        headers: authHeaders(pair.data.token, {
+        headers: authHeaders(alpha.token, {
           'Content-Type': 'application/octet-stream',
           'Content-Length': String(size),
         }),
@@ -307,31 +311,12 @@ test('le téléchargement commence avant la fin de l’envoi', async () => {
     }, 20);
   });
 
-  let transferId = null;
-  const decoder = new TextDecoder();
-  let buffer = '';
-  const deadline = Date.now() + 5000;
-  while (!transferId && Date.now() < deadline) {
-    const { value } = await reader.read();
-    buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split('\n\n');
-    buffer = blocks.pop();
-    for (const block of blocks) {
-      if (!block.startsWith('event: transfer')) continue;
-      const data = block
-        .split('\n')
-        .find((line) => line.startsWith('data: '))
-        ?.slice(6);
-      if (!data) continue;
-      const transfer = JSON.parse(data);
-      if (transfer.direction === 'toPc' && transfer.fileId) transferId = transfer.fileId;
-    }
-  }
-  assert.ok(transferId, 'identifiant du transfert attendu');
+  const transfer = await nextTransfer(reader, (entry) => Boolean(entry.fileId));
+  assert.ok(transfer.fileId, 'identifiant du transfert attendu');
   assert.equal(uploadFinished, false);
 
   const download = await fetch(
-    `${base}/api/files/${encodeURIComponent(transferId)}/download?device=live-download-host`,
+    `${base}/api/files/${encodeURIComponent(transfer.fileId)}/download?token=${encodeURIComponent(beta.token)}`,
   );
   assert.equal(download.status, 200);
   assert.equal(Number(download.headers.get('content-length')), size);
@@ -347,278 +332,56 @@ test('le téléchargement commence avant la fin de l’envoi', async () => {
     received += value.length;
   }
   assert.equal(received, size);
-  assert.equal(await upload, 201);
-  controller.abort();
+  assert.equal(await uploadPromise, 201);
+  events.controller.abort();
 });
 
-test('le téléphone peut télécharger pendant que l’ordinateur envoie', async () => {
-  const hostHeaders = { 'x-senderz-device': 'live-device-host' };
-  const invite = await json('/api/invite', {
-    method: 'POST',
-    headers: { ...hostHeaders, 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const pair = await json('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone direct', model: 'Test' }),
-  });
+test('les noms dangereux restent dans le dossier de stockage', async () => {
+  const alpha = await register('Alpha noms');
+  const alphaInvite = await invite(alpha.token);
+  await pairDevice(alphaInvite.data.code, 'Beta noms');
 
-  const controller = new AbortController();
-  const events = await fetch(`${base}/api/events?device=live-device-host`, {
-    signal: controller.signal,
-  });
-  const reader = events.body.getReader();
-  const size = 1024 * 1024;
-  const chunk = 32 * 1024;
-  let uploadFinished = false;
+  const sent = await upload(alpha.token, '..\\..\\evil.txt', 'contenu');
+  assert.equal(sent.response.status, 201);
+  assert.equal(sent.data.file.name, 'evil.txt');
 
-  const upload = new Promise((resolve, reject) => {
-    const req = httpRequest(
-      `${base}/api/files?name=vers-telephone.bin&target=${encodeURIComponent(pair.data.device.id)}`,
-      {
-        method: 'POST',
-        headers: {
-          ...hostHeaders,
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(size),
-        },
-      },
-      (response) => {
-        response.resume();
-        response.on('end', () => {
-          uploadFinished = true;
-          resolve(response.statusCode);
-        });
-      },
-    );
-    req.on('error', reject);
-    let sent = 0;
-    const timer = setInterval(() => {
-      if (sent >= size) {
-        clearInterval(timer);
-        req.end();
-        return;
-      }
-      req.write(Buffer.alloc(Math.min(chunk, size - sent), 5));
-      sent += chunk;
-    }, 20);
-  });
-
-  let transferId = null;
-  const decoder = new TextDecoder();
-  let buffer = '';
-  const deadline = Date.now() + 5000;
-  while (!transferId && Date.now() < deadline) {
-    const { value } = await reader.read();
-    buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split('\n\n');
-    buffer = blocks.pop();
-    for (const block of blocks) {
-      if (!block.startsWith('event: transfer')) continue;
-      const data = block
-        .split('\n')
-        .find((line) => line.startsWith('data: '))
-        ?.slice(6);
-      if (!data) continue;
-      const transfer = JSON.parse(data);
-      if (transfer.direction === 'toPhone' && transfer.fileId) transferId = transfer.fileId;
-    }
-  }
-  assert.ok(transferId, 'identifiant du transfert attendu');
-  assert.equal(uploadFinished, false);
-
-  const download = await fetch(
-    `${base}/api/files/${encodeURIComponent(transferId)}/download?token=${encodeURIComponent(pair.data.token)}`,
-  );
-  assert.equal(download.status, 200);
-  assert.equal(Number(download.headers.get('content-length')), size);
-  const downloadReader = download.body.getReader();
-  const first = await downloadReader.read();
-  assert.ok(first.value?.length > 0);
-  assert.equal(uploadFinished, false, 'le téléphone reçoit des octets avant la fin de l’envoi');
-
-  let received = first.value.length;
-  while (true) {
-    const { value, done } = await downloadReader.read();
-    if (done) break;
-    received += value.length;
-  }
-  assert.equal(received, size);
-  assert.equal(await upload, 201);
-  controller.abort();
+  const names = await readdir(OUTBOX_DIR);
+  assert.ok(names.includes(`${sent.data.file.id}.txt`));
 });
 
-test('les noms dangereux restent dans le dossier de réception', async () => {
-  const invite = await json('/api/invite', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const pair = await json('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone test', model: 'Android' }),
-  });
-
-  const response = await fetch(
-    `${base}/api/files?name=${encodeURIComponent('..\\..\\evil.txt')}`,
-    {
-      method: 'POST',
-      headers: authHeaders(pair.data.token, { 'Content-Type': 'application/octet-stream' }),
-      body: Buffer.from('contenu'),
-    },
-  );
-  const data = await response.json();
-  assert.equal(response.status, 201);
-  const relative = path.relative(INBOX_DIR, data.file.path);
-  assert.ok(!relative.startsWith('..'));
-  assert.equal(path.basename(data.file.path), 'evil.txt');
+test('un appareil seul ne peut pas envoyer', async () => {
+  const alpha = await register('Alpha seul');
+  const sent = await upload(alpha.token, 'perdu.txt', 'personne');
+  assert.equal(sent.response.status, 400);
+  assert.equal(sent.data.error, 'Aucun autre appareil connecté');
 });
 
-test('tout appareil sans jeton est considéré comme hôte', async () => {
-  const session = await json('/api/session', {
-    headers: { 'x-forwarded-for': '203.0.113.20' },
-  });
-  assert.equal(session.data.role, 'host');
+test('un appareil peut quitter son espace', async () => {
+  const alpha = await register('Alpha quitte');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta quitte');
 
-  const response = await fetch(`${base}/api/files?name=vers-telephone.txt`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'x-forwarded-for': '203.0.113.20',
-    },
-    body: Buffer.from('depuis un nouvel hôte'),
-  });
-  const data = await response.json();
-  assert.equal(response.status, 201);
-  assert.equal(data.file.direction, 'toPhone');
-});
-
-test('chaque appareil a un code propre et son propre espace', async () => {
-  const alphaHeaders = { 'x-senderz-device': 'appareil-alpha' };
-  const betaHeaders = { 'x-senderz-device': 'appareil-beta' };
-
-  const alpha = await json('/api/invite', {
-    method: 'POST',
-    headers: { ...alphaHeaders, 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const alphaAgain = await json('/api/invite', {
-    method: 'POST',
-    headers: { ...alphaHeaders, 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const beta = await json('/api/invite', {
-    method: 'POST',
-    headers: { ...betaHeaders, 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-
-  assert.match(alpha.data.code, /^\d{6}$/);
-  assert.equal(alpha.data.code, alphaAgain.data.code);
-  assert.notEqual(alpha.data.code, beta.data.code);
-
-  const pair = await json('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: alpha.data.code, name: 'Alpha Phone', model: 'Test' }),
-  });
-  assert.equal(pair.response.status, 201);
-
-  const alphaDevices = await json('/api/devices', { headers: alphaHeaders });
-  const betaDevices = await json('/api/devices', { headers: betaHeaders });
-  assert.ok(alphaDevices.data.devices.some((device) => device.name === 'Alpha Phone'));
-  assert.ok(!betaDevices.data.devices.some((device) => device.name === 'Alpha Phone'));
-
-  const upload = await fetch(`${base}/api/files?name=alpha.txt`, {
-    method: 'POST',
-    headers: authHeaders(pair.data.token, { 'Content-Type': 'application/octet-stream' }),
-    body: Buffer.from('alpha room'),
-  });
-  assert.equal(upload.status, 201);
-
-  const alphaFiles = await json('/api/files', { headers: alphaHeaders });
-  const betaFiles = await json('/api/files', { headers: betaHeaders });
-  assert.equal(alphaFiles.data.files.length, 1);
-  assert.equal(betaFiles.data.files.length, 0);
-
-  const wrongTarget = await fetch(`${base}/api/files?name=interdit.txt&target=${pair.data.device.id}`, {
-    method: 'POST',
-    headers: { ...betaHeaders, 'Content-Type': 'application/octet-stream' },
-    body: Buffer.from('interdit'),
-  });
-  assert.equal(wrongTarget.status, 400);
-
-  const revoke = await fetch(`${base}/api/devices/${pair.data.device.id}`, {
-    method: 'DELETE',
-    headers: alphaHeaders,
-  });
-  assert.equal(revoke.status, 204);
-
-  const revokedSession = await json('/api/session', {
-    headers: authHeaders(pair.data.token),
-  });
-  assert.equal(revokedSession.response.status, 401);
-
-  const revokedFiles = await fetch(`${base}/api/files`, {
-    headers: authHeaders(pair.data.token),
-  });
-  assert.equal(revokedFiles.status, 401);
-});
-
-test('un appareil peut quitter sa connexion et disparaît de l’hôte', async () => {
-  const invite = await json('/api/invite', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const pair = await json('/api/pair', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: invite.data.code, name: 'Téléphone mobile', model: 'iPhone' }),
-  });
-  assert.equal(pair.response.status, 201);
-
-  const devicesBefore = await json('/api/devices');
-  assert.ok(devicesBefore.data.devices.some((device) => device.id === pair.data.device.id));
+  const before = await listDevices(alpha.token);
+  assert.equal(before.data.devices.length, 2);
 
   const leave = await fetch(`${base}/api/session`, {
     method: 'DELETE',
-    headers: authHeaders(pair.data.token),
+    headers: authHeaders(beta.token),
   });
   assert.equal(leave.status, 204);
 
-  const devicesAfter = await json('/api/devices');
-  assert.ok(!devicesAfter.data.devices.some((device) => device.id === pair.data.device.id));
+  const after = await listDevices(alpha.token);
+  assert.equal(after.data.devices.length, 1);
+  assert.ok(!after.data.devices.some((device) => device.id === beta.device.id));
 
-  const sessionAfter = await json('/api/session', {
-    headers: authHeaders(pair.data.token),
-  });
+  const sessionAfter = await json('/api/session', { headers: authHeaders(beta.token) });
   assert.equal(sessionAfter.response.status, 401);
 });
 
-test('l’hôte ne peut pas envoyer sans appareil appairé', async () => {
-  const response = await fetch(`${base}/api/files?name=perdu.txt`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'x-senderz-device': 'hote-sans-appareil',
-    },
-    body: Buffer.from('personne ne le recevra'),
-  });
-  const data = await response.json();
-  assert.equal(response.status, 400);
-  assert.equal(data.error, 'Aucun appareil appairé');
-});
-
 test('un code d’appairage invalide est refusé', async () => {
-  const invite = await json('/api/invite', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  });
-  const wrongCode = invite.data.code === '000000' ? '000001' : '000000';
+  const alpha = await register('Alpha code');
+  const alphaInvite = await invite(alpha.token);
+  const wrongCode = alphaInvite.data.code === '000000' ? '000001' : '000000';
   const response = await fetch(`${base}/api/pair`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

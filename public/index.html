@@ -21,66 +21,14 @@
         </div>
         <div class="topbar-right">
           <span class="device-name hidden" id="deviceName"></span>
-          <button class="ghost small hidden" id="forgetBtn" type="button">Se déconnecter</button>
+          <button class="ghost small hidden" id="forgetBtn" type="button">Quitter l’espace</button>
         </div>
       </header>
 
       <main>
-        <section id="connectView" class="connect-view hidden">
-          <div class="card connect-card">
-            <div class="connect-head">
-              <h1>Connecter un appareil</h1>
-              <p class="muted">
-                Scanne ce code QR avec l’autre appareil, ou partage-lui le lien d’appairage.
-              </p>
-              <p class="muted small">
-                Entre deux téléphones, choisis lequel affiche le code : sur l’autre, saisis ce code
-                ci-dessous pour le rejoindre.
-              </p>
-            </div>
-            <div class="qr-wrap">
-              <img id="landingQr" alt="QR code de connexion Senderz" />
-            </div>
-            <label class="field compact link-field">
-              <span>Lien d’appairage</span>
-              <div class="input-action">
-                <input id="landingJoinUrl" readonly />
-                <button class="ghost small" id="copyLandingJoinUrl" type="button">Copier</button>
-              </div>
-            </label>
-            <div class="field compact code-field">
-              <span>Code d’appairage</span>
-              <div class="input-action">
-                <div class="landing-code">
-                  <strong id="landingPairCode">------</strong>
-                </div>
-                <button class="ghost small" id="copyLandingPairCode" type="button">Copier</button>
-              </div>
-            </div>
-            <p class="muted small landing-expiry" id="landingExpiry"></p>
-            <div class="or-divider"><span>ou</span></div>
-            <form id="connectForm" class="stack">
-              <label class="field">
-                <span>Rejoindre avec un code</span>
-                <input
-                  id="connectCodeInput"
-                  inputmode="numeric"
-                  autocomplete="one-time-code"
-                  maxlength="6"
-                  pattern="[0-9]{6}"
-                  placeholder="000000"
-                  required
-                />
-              </label>
-              <button class="primary" type="submit">Rejoindre cet appareil</button>
-              <p class="error hidden" id="connectError"></p>
-            </form>
-          </div>
-        </section>
-
         <section id="pairView" class="pair-view hidden">
           <div class="card pair-card">
-            <h1>Rejoindre un autre appareil</h1>
+            <h1>Rejoindre un appareil</h1>
             <p class="muted">
               Saisis le code affiché sur l’autre appareil, ou ouvre directement son lien ou son QR code.
             </p>
@@ -97,164 +45,116 @@
                   required
                 />
               </label>
-              <button class="primary" type="submit">Se connecter</button>
+              <button class="primary" type="submit">Rejoindre cet espace</button>
               <p class="error hidden" id="pairError"></p>
             </form>
-            <button class="ghost pair-back" id="pairBackBtn" type="button">Retour à mon interface</button>
+            <button class="ghost pair-back" id="pairBackBtn" type="button">Retour à mon espace</button>
           </div>
         </section>
 
         <section id="appView" class="app-view hidden">
-          <div id="hostView" class="hidden">
-            <div class="layout">
-              <section class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Fichiers reçus</h2>
-                  </div>
-                  <button class="ghost small hidden" id="receivedSaveAll" type="button">
-                    Tout enregistrer
-                  </button>
+          <div class="layout">
+            <section class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Fichiers reçus</h2>
                 </div>
-                <p class="muted small" id="inboxPath"></p>
-                <ul class="file-list" id="receivedList"></ul>
-                <p class="empty hidden" id="receivedEmpty">
-                  Aucun fichier reçu. Envoie un fichier depuis un téléphone connecté.
-                </p>
-              </section>
+                <button class="ghost small hidden" id="receivedSaveAll" type="button">
+                  Tout enregistrer
+                </button>
+              </div>
+              <p class="muted small" id="receivedHint"></p>
+              <ul class="file-list" id="receivedList"></ul>
+              <p class="empty hidden" id="receivedEmpty">
+                Aucun fichier reçu pour le moment.
+              </p>
+            </section>
 
-              <section class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Envoyer des fichiers</h2>
-                  </div>
+            <section class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Envoyer des fichiers</h2>
                 </div>
-                <label class="field compact">
-                  <span>Destinataire</span>
-                  <select id="targetSelect">
-                    <option value="all">Tous les appareils</option>
-                  </select>
-                </label>
-                <p class="send-warning hidden" id="hostSendWarning">
-                  Aucun appareil connecté. Appaire d’abord un téléphone pour pouvoir envoyer.
-                </p>
-                <label class="dropzone" for="hostFileInput" id="hostDrop">
-                  <span class="drop-icon" aria-hidden="true">↑</span>
-                  <strong>Choisir des fichiers</strong>
-                  <span class="muted small">ou glisser-déposer ici</span>
-                  <input id="hostFileInput" type="file" multiple hidden />
-                </label>
-                <div class="progress hidden" id="hostProgress">
-                  <div class="progress-head">
-                    <span id="hostProgressLabel">Envoi…</span>
-                    <span id="hostProgressValue">0 %</span>
-                  </div>
-                  <progress id="hostProgressBar" max="100" value="0"></progress>
+              </div>
+              <label class="field compact">
+                <span>Destinataire</span>
+                <select id="targetSelect">
+                  <option value="all">Tous les appareils</option>
+                </select>
+              </label>
+              <p class="send-warning hidden" id="sendWarning">
+                Aucun autre appareil connecté. Partage ton code pour en ajouter un.
+              </p>
+              <label class="dropzone" for="sendFileInput" id="sendDrop">
+                <span class="drop-icon" aria-hidden="true">↑</span>
+                <strong>Choisir des fichiers</strong>
+                <span class="muted small">ou glisser-déposer ici</span>
+                <input id="sendFileInput" type="file" multiple hidden />
+              </label>
+              <div class="progress hidden" id="sendProgress">
+                <div class="progress-head">
+                  <span id="sendProgressLabel">Envoi…</span>
+                  <span id="sendProgressValue">0 %</span>
                 </div>
-              </section>
+                <progress id="sendProgressBar" max="100" value="0"></progress>
+              </div>
+            </section>
 
-              <section class="card connection-card">
-                <div class="card-head">
-                  <div>
-                    <h2>Partager cet appareil</h2>
-                  </div>
+            <section class="card connection-card">
+              <div class="card-head">
+                <div>
+                  <h2>Connecter un appareil</h2>
                 </div>
-                <div class="pair-code" id="pairCode">------</div>
-                <p class="muted small" id="inviteExpiry"></p>
-                <div class="qr-wrap">
-                  <img id="inviteQr" alt="QR code de connexion Senderz" />
+              </div>
+              <p class="muted small" id="inviteIntro">
+                Tous les appareils de cet espace peuvent envoyer et recevoir. Partage ce code, ce lien
+                ou ce QR code pour en ajouter un.
+              </p>
+              <div class="pair-code" id="pairCode">------</div>
+              <p class="muted small" id="inviteExpiry"></p>
+              <div class="qr-wrap">
+                <img id="inviteQr" alt="QR code de connexion Senderz" />
+              </div>
+              <label class="field compact">
+                <span>Lien de connexion</span>
+                <div class="input-action">
+                  <input id="joinUrl" readonly />
+                  <button class="ghost small" id="copyJoinUrl" type="button">Copier</button>
                 </div>
-                <label class="field compact">
-                  <span>Lien de connexion</span>
-                  <div class="input-action">
-                    <input id="joinUrl" readonly />
-                    <button class="ghost small" id="copyJoinUrl" type="button">Copier</button>
-                  </div>
-                </label>
-                <label class="field compact" id="publicBaseField">
-                  <span>Adresse publique (tunnel, optionnel)</span>
-                  <div class="input-action">
-                    <input id="publicBase" placeholder="https://exemple.trycloudflare.com" />
-                    <button class="ghost small" id="applyBase" type="button">Appliquer</button>
-                  </div>
-                </label>
-              </section>
+              </label>
+              <label class="field compact" id="publicBaseField">
+                <span>Adresse publique (tunnel, optionnel)</span>
+                <div class="input-action">
+                  <input id="publicBase" placeholder="https://exemple.trycloudflare.com" />
+                  <button class="ghost small" id="applyBase" type="button">Appliquer</button>
+                </div>
+              </label>
+              <button class="ghost" id="openPairBtn" type="button">
+                Rejoindre un autre appareil
+              </button>
+            </section>
 
-              <section class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Appareils connectés</h2>
-                  </div>
+            <section class="card">
+              <div class="card-head">
+                <div>
+                  <h2>Appareils connectés</h2>
                 </div>
-                <ul class="device-list" id="deviceList"></ul>
-                <p class="empty hidden" id="devicesEmpty">Aucun appareil pour le moment.</p>
-              </section>
-            </div>
-          </div>
+              </div>
+              <ul class="device-list" id="deviceList"></ul>
+              <p class="empty hidden" id="devicesEmpty">Aucun appareil pour le moment.</p>
+            </section>
 
-          <div id="deviceView" class="hidden">
-            <div class="layout two-columns">
-              <section class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Envoyer des fichiers</h2>
-                  </div>
+            <section class="card history-card">
+              <div class="card-head">
+                <div>
+                  <h2>Historique des envois</h2>
                 </div>
-                <p class="muted small">
-                  Le fichier est transmis à l’autre appareil et apparaît dans ses fichiers reçus.
-                </p>
-                <label class="dropzone" for="deviceFileInput" id="deviceDrop">
-                  <span class="drop-icon" aria-hidden="true">↑</span>
-                  <strong>Choisir des fichiers</strong>
-                  <span class="muted small">ou glisser-déposer ici</span>
-                  <input id="deviceFileInput" type="file" multiple hidden />
-                </label>
-                <div class="progress hidden" id="deviceProgress">
-                  <div class="progress-head">
-                    <span id="deviceProgressLabel">Envoi…</span>
-                    <span id="deviceProgressValue">0 %</span>
-                  </div>
-                  <progress id="deviceProgressBar" max="100" value="0"></progress>
-                </div>
-              </section>
-
-              <section class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Appareils connectés</h2>
-                  </div>
-                </div>
-                <ul class="device-list" id="devicePeerList"></ul>
-                <p class="empty hidden" id="devicePeersEmpty">Aucun appareil connecté pour le moment.</p>
-              </section>
-
-              <section class="card">
-                <div class="card-head">
-                  <div>
-                    <h2>Fichiers reçus</h2>
-                  </div>
-                  <button class="ghost small hidden" id="remoteSaveAll" type="button">
-                    Tout enregistrer
-                  </button>
-                </div>
-                <ul class="file-list" id="remoteList"></ul>
-                <p class="empty hidden" id="remoteEmpty">
-                  Aucun fichier envoyé par l’autre appareil pour le moment.
-                </p>
-              </section>
-
-              <section class="card history-card">
-                <div class="card-head">
-                  <div>
-                    <h2>Historique des envois</h2>
-                  </div>
-                </div>
-                <ul class="file-list" id="historyList"></ul>
-                <p class="empty hidden" id="historyEmpty">
-                  Aucun fichier envoyé pour le moment.
-                </p>
-              </section>
-            </div>
+              </div>
+              <ul class="file-list" id="historyList"></ul>
+              <p class="empty hidden" id="historyEmpty">
+                Aucun fichier envoyé pour le moment.
+              </p>
+            </section>
           </div>
         </section>
       </main>
@@ -269,6 +169,5 @@
     </div>
 
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
-
   </body>
 </html>
