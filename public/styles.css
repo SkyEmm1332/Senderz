@@ -140,8 +140,32 @@ main {
 }
 
 .pair-card {
-  width: min(440px, 100%);
+  width: min(520px, 100%);
   padding: 28px;
+}
+
+.pair-card .landing-invite {
+  margin: 18px 0 0;
+}
+
+.pair-card .landing-invite .pair-code {
+  margin: 0 0 2px;
+  text-align: center;
+  font-size: clamp(1.9rem, 7vw, 2.5rem);
+  letter-spacing: 0.18em;
+}
+
+.pair-card .landing-invite .qr-wrap {
+  min-height: 160px;
+  margin: 14px 0;
+}
+
+.pair-card .landing-invite .qr-wrap img {
+  width: min(170px, 100%);
+}
+
+.pair-card .landing-invite .field {
+  margin-bottom: 0;
 }
 
 .connect-card {
@@ -865,13 +889,18 @@ progress::-moz-progress-bar {
   body.pairing-page .connect-view,
   body.pairing-page .pair-view {
     display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
     width: 100%;
     overflow-y: auto;
-    padding: 4px 0;
+    padding: 4px 0 16px;
+  }
+
+  body.pairing-page .pair-card {
+    margin: auto 0;
   }
 
   .connect-card {

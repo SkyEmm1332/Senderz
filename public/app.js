@@ -54,6 +54,9 @@ let announcedFileIds = new Set();
 let filesInitialized = false;
 let pollTimer = null;
 let leaving = false;
+let switchingSession = false;
+let viewMode = 'pairing';
+let pairingManual = false;
 let bootNotice = sessionStorage.getItem(NOTICE_KEY) || '';
 sessionStorage.removeItem(NOTICE_KEY);
 
@@ -264,8 +267,9 @@ function showPairView(message = '') {
   $('#pairView').classList.remove('hidden');
   $('#deviceName').classList.add('hidden');
   $('#forgetBtn').classList.add('hidden');
-  $('#pairBackBtn').classList.toggle('hidden', !me);
-  $('#createSpaceBtn').classList.toggle('hidden', Boolean(me));
+  $('#pairBackBtn').classList.toggle('hidden', !pairingManual);
+  $('#createSpaceBtn').classList.toggle('hidden', Boolean(me && invite));
+  renderInvite();
   const error = $('#pairError');
   if (message) {
     error.textContent = message;
@@ -286,11 +290,21 @@ function showAppView() {
   $('#forgetBtn').classList.remove('hidden');
 }
 
+function applyView() {
+  if (!me) {
+    showPairView();
+    return;
+  }
+  if (!pairingManual && devices.length > 1) viewMode = 'app';
+  if (viewMode === 'app') showAppView();
+  else showPairView();
+}
+
 async function enterApp() {
-  showAppView();
   setStatus('online', 'Connecté');
   await loadData();
   connectEvents();
+  applyView();
 }
 
 async function startNewSpace(notice = '') {
@@ -309,12 +323,15 @@ async function startNewSpace(notice = '') {
   filesInitialized = false;
   announcedFileIds.clear();
   liveDownloadIds.clear();
+  viewMode = 'pairing';
+  pairingManual = false;
   await enterApp();
   if (notice) showToast(notice, 'bad');
 }
 
 async function pairDevice({ code, token: inviteToken } = {}) {
   const previousToken = token;
+  const hadPreviousSession = Boolean(previousToken && me);
   const data = await api('/api/pair', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -325,7 +342,12 @@ async function pairDevice({ code, token: inviteToken } = {}) {
       model: detectModel(),
     }),
   });
-  if (previousToken && me) {
+  if (hadPreviousSession) {
+    switchingSession = true;
+    if (events) {
+      events.close();
+      events = null;
+    }
     try {
       await api('/api/session', { method: 'DELETE' });
     } catch {
@@ -342,9 +364,15 @@ async function pairDevice({ code, token: inviteToken } = {}) {
   filesInitialized = false;
   announcedFileIds.clear();
   liveDownloadIds.clear();
+  viewMode = 'pairing';
+  pairingManual = false;
   setStatus('online', 'Connecté');
-  await enterApp();
-  showToast('Appareil connecté à l’espace.');
+  try {
+    await enterApp();
+    showToast('Appareil connecté à l’espace.');
+  } finally {
+    switchingSession = false;
+  }
 }
 
 async function pairWithLink(inviteToken) {
@@ -379,12 +407,19 @@ async function leaveSpace() {
   liveDownloadIds.clear();
   localStorage.removeItem(TOKEN_KEY);
   leaving = false;
+  viewMode = 'pairing';
+  pairingManual = false;
   setStatus('loading', 'Prêt à connecter');
-  showPairView();
-  showToast('Tu as quitté l’espace.');
+  try {
+    await startNewSpace();
+    showToast('Tu as quitté l’espace.');
+  } catch (error) {
+    setStatus('offline', 'Serveur indisponible');
+    showPairView(error.message || 'Impossible de créer un nouvel espace.');
+  }
 }
 
-function resetSession(message = '') {
+async function resetSession(message = '') {
   if (events) {
     events.close();
     events = null;
@@ -399,8 +434,16 @@ function resetSession(message = '') {
   announcedFileIds.clear();
   liveDownloadIds.clear();
   localStorage.removeItem(TOKEN_KEY);
+  viewMode = 'pairing';
+  pairingManual = false;
   setStatus('loading', 'Prêt à connecter');
-  showPairView(message);
+  try {
+    await startNewSpace();
+    if (message) showToast(message, 'bad');
+  } catch (error) {
+    setStatus('offline', 'Serveur indisponible');
+    showPairView(message || error.message || 'Impossible de créer un nouvel espace.');
+  }
 }
 
 async function createNewSpace(button) {
@@ -425,18 +468,25 @@ async function init() {
     return;
   }
   if (!token) {
-    setStatus('loading', 'Prêt à connecter');
-    showPairView();
+    try {
+      await startNewSpace();
+      if (bootNotice) showToast(bootNotice, 'bad');
+    } catch (error) {
+      setStatus('offline', 'Serveur indisponible');
+      showPairView(error.message || 'Impossible de joindre le serveur Senderz.');
+    }
     return;
   }
   try {
     const session = await api('/api/session');
     me = session.device;
+    viewMode = 'pairing';
+    pairingManual = false;
     await enterApp();
     if (bootNotice) showToast(bootNotice, 'bad');
   } catch (error) {
     if (error.status === 401) {
-      resetSession('Ta session a expiré. Rejoins un espace ou crées-en un nouveau.');
+      await resetSession('Ta session a expiré. Un nouvel espace a été créé.');
       return;
     }
     setStatus('offline', 'Serveur indisponible');
@@ -464,7 +514,7 @@ async function loadData() {
 }
 
 async function refreshData() {
-  if (!me || leaving) return;
+  if (!me || leaving || switchingSession) return;
   const [devicesData, filesData] = await Promise.all([api('/api/devices'), api('/api/files')]);
   devices = devicesData.devices;
   files = filesData.files;
@@ -472,13 +522,15 @@ async function refreshData() {
   announceNewReceivedFiles(files);
   renderAll();
   queuePersistReceived();
+  applyView();
 }
 
 async function refreshRealtime() {
-  if (!me || leaving) return;
+  if (!me || leaving || switchingSession) return;
   try {
     await refreshData();
   } catch (error) {
+    if (switchingSession) return;
     if (error.status === 401) {
       resetSession('Ta session a expiré. Rejoins un espace ou crées-en un nouveau.');
       return;
@@ -499,23 +551,55 @@ async function loadInvite({ base = '' } = {}) {
 }
 
 function renderInvite() {
-  if (!invite) return;
-  $('#pairCode').textContent = invite.code;
-  $('#joinUrl').value = invite.joinUrl;
+  if (!invite) {
+    for (const code of [$('#pairCode'), $('#landingCode')]) {
+      if (code) code.textContent = '------';
+    }
+    for (const input of [$('#joinUrl'), $('#landingJoinUrl')]) {
+      if (input) input.value = '';
+    }
+    for (const qr of [$('#inviteQr'), $('#landingQr')]) {
+      if (qr) qr.removeAttribute('src');
+    }
+    $('#landingQrWrap')?.classList.add('hidden');
+    $('#inviteQr')?.parentElement.classList.add('hidden');
+    for (const hint of [$('#inviteExpiry'), $('#landingExpiry')]) {
+      if (hint) hint.textContent = '';
+    }
+    return;
+  }
+  for (const code of [$('#pairCode'), $('#landingCode')]) {
+    if (code) code.textContent = invite.code;
+  }
+  for (const input of [$('#joinUrl'), $('#landingJoinUrl')]) {
+    if (input) input.value = invite.joinUrl;
+  }
   const qr = $('#inviteQr');
-  if (invite.qr) {
-    qr.src = invite.qr;
-    qr.parentElement.classList.remove('hidden');
-  } else {
-    qr.removeAttribute('src');
-    qr.parentElement.classList.add('hidden');
+  if (qr) {
+    if (invite.qr) {
+      qr.src = invite.qr;
+      qr.parentElement.classList.remove('hidden');
+    } else {
+      qr.removeAttribute('src');
+      qr.parentElement.classList.add('hidden');
+    }
+  }
+  const landingQr = $('#landingQr');
+  if (landingQr) {
+    if (invite.qr) {
+      landingQr.src = invite.qr;
+      $('#landingQrWrap').classList.remove('hidden');
+    } else {
+      landingQr.removeAttribute('src');
+      $('#landingQrWrap').classList.add('hidden');
+    }
   }
   const baseInput = $('#publicBase');
-  if (!baseInput.matches(':focus')) baseInput.value = invite.base || '';
-  const hint = $('#inviteExpiry');
-  if (hint) {
-    hint.textContent =
-      'Stable tant que cet espace reste ouvert. Renouvelé quand tous les appareils le quittent.';
+  if (baseInput && !baseInput.matches(':focus')) baseInput.value = invite.base || '';
+  const hintText =
+    'Stable tant qu’un appareil de l’espace reste connecté. Renouvelé quand tous les appareils le quittent.';
+  for (const hint of [$('#inviteExpiry'), $('#landingExpiry')]) {
+    if (hint) hint.textContent = hintText;
   }
 }
 
@@ -1073,7 +1157,9 @@ function bindUi() {
   });
 
   $('#pairBackBtn').addEventListener('click', () => {
-    if (me) showAppView();
+    pairingManual = false;
+    viewMode = 'app';
+    applyView();
   });
 
   $('#createSpaceBtn').addEventListener('click', (event) => {
@@ -1081,7 +1167,11 @@ function bindUi() {
   });
 
   $('#forgetBtn').addEventListener('click', leaveSpace);
-  $('#openPairBtn').addEventListener('click', () => showPairView());
+  $('#openPairBtn').addEventListener('click', () => {
+    pairingManual = true;
+    viewMode = 'pairing';
+    showPairView();
+  });
 
   $('#applyBase').addEventListener('click', async () => {
     try {
@@ -1092,16 +1182,19 @@ function bindUi() {
     }
   });
 
-  $('#copyJoinUrl').addEventListener('click', async () => {
+  const copyLink = async (input) => {
     try {
-      await navigator.clipboard.writeText($('#joinUrl').value);
+      await navigator.clipboard.writeText(input.value);
       showToast('Lien copié.');
     } catch {
-      $('#joinUrl').select();
+      input.select();
       document.execCommand('copy');
       showToast('Lien copié.');
     }
-  });
+  };
+
+  $('#copyJoinUrl').addEventListener('click', () => copyLink($('#joinUrl')));
+  $('#landingCopyJoinUrl').addEventListener('click', () => copyLink($('#landingJoinUrl')));
 
   $('#receivedSaveAll').addEventListener('click', () => saveAllFiles($('#receivedSaveAll')));
 

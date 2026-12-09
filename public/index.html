@@ -28,13 +28,29 @@
       <main>
         <section id="pairView" class="pair-view hidden">
           <div class="card pair-card">
-            <h1>Rejoindre un espace</h1>
+            <h1>Connecter deux appareils</h1>
             <p class="muted">
-              Saisis le code d’un espace existant, ou crée un nouvel espace pour cet appareil.
+              Partage ce code, ce lien ou ce QR code avec un autre appareil, ou rejoins un espace
+              existant. L’espace s’ouvre dès que deux appareils sont connectés.
             </p>
+            <div class="landing-invite">
+              <div class="pair-code" id="landingCode">------</div>
+              <p class="muted small" id="landingExpiry"></p>
+              <div class="qr-wrap hidden" id="landingQrWrap">
+                <img id="landingQr" alt="QR code de connexion Senderz" />
+              </div>
+              <label class="field compact">
+                <span>Lien de connexion</span>
+                <div class="input-action">
+                  <input id="landingJoinUrl" readonly />
+                  <button class="ghost small" id="landingCopyJoinUrl" type="button">Copier</button>
+                </div>
+              </label>
+            </div>
+            <div class="or-divider">ou</div>
             <form id="pairForm" class="stack">
               <label class="field">
-                <span>Code à 6 chiffres</span>
+                <span>Code à 6 chiffres d’un autre espace</span>
                 <input
                   id="codeInput"
                   inputmode="numeric"
