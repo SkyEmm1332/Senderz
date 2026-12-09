@@ -260,6 +260,13 @@ function formatDate(value) {
   }
 }
 
+function setPairError(message = '') {
+  const error = $('#pairError');
+  if (!error) return;
+  error.textContent = message;
+  error.classList.toggle('is-visible', Boolean(message));
+}
+
 function showPairView(message = '') {
   document.body.classList.add('pairing-page');
   document.body.classList.remove('app-page');
@@ -270,13 +277,7 @@ function showPairView(message = '') {
   $('#pairBackBtn').classList.toggle('hidden', !pairingManual);
   $('#createSpaceBtn').classList.toggle('hidden', Boolean(me && invite));
   renderInvite();
-  const error = $('#pairError');
-  if (message) {
-    error.textContent = message;
-    error.classList.remove('hidden');
-  } else {
-    error.classList.add('hidden');
-  }
+  setPairError(message);
 }
 
 function showAppView() {
@@ -563,9 +564,6 @@ function renderInvite() {
     }
     $('#landingQrWrap')?.classList.add('hidden');
     $('#inviteQr')?.parentElement.classList.add('hidden');
-    for (const hint of [$('#inviteExpiry'), $('#landingExpiry')]) {
-      if (hint) hint.textContent = '';
-    }
     return;
   }
   for (const code of [$('#pairCode'), $('#landingCode')]) {
@@ -596,11 +594,6 @@ function renderInvite() {
   }
   const baseInput = $('#publicBase');
   if (baseInput && !baseInput.matches(':focus')) baseInput.value = invite.base || '';
-  const hintText =
-    'Stable tant qu’un appareil de l’espace reste connecté. Renouvelé quand tous les appareils le quittent.';
-  for (const hint of [$('#inviteExpiry'), $('#landingExpiry')]) {
-    if (hint) hint.textContent = hintText;
-  }
 }
 
 function otherDevices() {
@@ -1148,6 +1141,10 @@ function bindUi() {
       showPairView('Le code doit contenir 6 chiffres.');
       return;
     }
+    if (me && invite && code === invite.code) {
+      showPairView('Ce code est déjà le tien.');
+      return;
+    }
     try {
       await pairDevice({ code });
       stripUrlParams(['pair']);
@@ -1182,19 +1179,33 @@ function bindUi() {
     }
   });
 
-  const copyLink = async (input) => {
+  const copyValue = async (value, label) => {
+    const text = String(value || '').trim();
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(input.value);
-      showToast('Lien copié.');
+      await navigator.clipboard.writeText(text);
     } catch {
-      input.select();
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.append(area);
+      area.select();
       document.execCommand('copy');
-      showToast('Lien copié.');
+      area.remove();
     }
+    showToast(`${label} copié.`);
   };
+
+  const copyLink = (input) => copyValue(input.value, 'Lien');
 
   $('#copyJoinUrl').addEventListener('click', () => copyLink($('#joinUrl')));
   $('#landingCopyJoinUrl').addEventListener('click', () => copyLink($('#landingJoinUrl')));
+  $('#landingCopyCode').addEventListener('click', () => {
+    const code = $('#landingCode').textContent.trim();
+    if (/^\d{6}$/.test(code)) copyValue(code, 'Code');
+  });
 
   $('#receivedSaveAll').addEventListener('click', () => saveAllFiles($('#receivedSaveAll')));
 

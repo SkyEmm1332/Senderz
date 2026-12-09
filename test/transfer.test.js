@@ -378,6 +378,25 @@ test('un appareil peut quitter son espace', async () => {
   assert.equal(sessionAfter.response.status, 401);
 });
 
+test('un appareil ne peut pas rejoindre son propre espace', async () => {
+  const alpha = await register('Alpha propre');
+  const alphaInvite = await invite(alpha.token);
+  const result = await json('/api/pair', {
+    method: 'POST',
+    headers: authHeaders(alpha.token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      code: alphaInvite.data.code,
+      name: 'Alpha bis',
+      model: 'Test',
+    }),
+  });
+  assert.equal(result.response.status, 409);
+  assert.match(result.data.error, /déjà le tien/);
+
+  const devices = await listDevices(alpha.token);
+  assert.equal(devices.data.devices.length, 1);
+});
+
 test('un code d’appairage invalide est refusé', async () => {
   const alpha = await register('Alpha code');
   const alphaInvite = await invite(alpha.token);

@@ -131,6 +131,10 @@ export function createApp() {
       recordPairFailure(ip);
       return res.status(401).json({ error: 'Code ou lien d’appairage invalide' });
     }
+    const actor = resolveActor(req);
+    if (actor && actor.roomId === invite.roomId) {
+      return res.status(409).json({ error: 'Ce code est déjà le tien.' });
+    }
     pairFailures.delete(ip);
     const created = createDevice({ name, model, roomId: invite.roomId });
     broadcastRefresh('devices', invite.roomId);
