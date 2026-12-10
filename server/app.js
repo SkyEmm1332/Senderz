@@ -69,7 +69,7 @@ export function createApp() {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     );
     if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
     next();
@@ -146,10 +146,8 @@ export function createApp() {
   });
 
   app.delete('/api/devices/:id', requireActor, (req, res) => {
-    if (req.params.id !== req.actor.device.id) {
-      return res.status(403).json({ error: 'Tu ne peux retirer que ton propre appareil' });
-    }
-    revokeDevice(req.actor.device.id, req.actor.roomId);
+    const removed = revokeDevice(req.params.id, req.actor.roomId);
+    if (!removed) return res.status(404).json({ error: 'Appareil introuvable' });
     broadcastRefresh('devices', req.actor.roomId);
     return res.status(204).end();
   });

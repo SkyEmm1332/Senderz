@@ -41,6 +41,7 @@ let me = null;
 let files = [];
 let sentHistory = [];
 let devices = [];
+let lastOtherCount = null;
 let invite = null;
 let events = null;
 let toastTimer = null;
@@ -187,8 +188,26 @@ function queuePersistReceived() {
 }
 
 function setStatus(state, text) {
-  $('#statusDot').dataset.state = state;
-  $('#statusText').textContent = text;
+  const dot = $('#statusDot');
+  const label = $('#statusText');
+  if (dot) dot.dataset.state = state;
+  if (label) label.textContent = text;
+}
+
+function setAddDeviceMenu(open) {
+  const menu = $('#addDeviceMenu');
+  const button = $('#addDeviceBtn');
+  if (!menu || !button) return;
+  menu.classList.toggle('hidden', !open);
+  button.setAttribute('aria-expanded', String(open));
+}
+
+function setAccountMenu(open) {
+  const menu = $('#accountMenu');
+  const button = $('#accountBtn');
+  if (!menu || !button) return;
+  menu.classList.toggle('hidden', !open);
+  button.setAttribute('aria-expanded', String(open));
 }
 
 function showToast(message, kind = 'good') {
@@ -272,8 +291,10 @@ function showPairView(message = '') {
   document.body.classList.remove('app-page');
   $('#appView').classList.add('hidden');
   $('#pairView').classList.remove('hidden');
-  $('#deviceName').classList.add('hidden');
+  $('#addDeviceBtn')?.classList.add('hidden');
   $('#forgetBtn').classList.add('hidden');
+  setAddDeviceMenu(false);
+  setAccountMenu(false);
   $('#pairBackBtn').classList.toggle('hidden', !pairingManual);
   $('#createSpaceBtn').classList.toggle('hidden', Boolean(me && invite));
   renderInvite();
@@ -285,9 +306,7 @@ function showAppView() {
   document.body.classList.add('app-page');
   $('#pairView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
-  const label = me ? (me.name === me.model ? me.name : `${me.name} · ${me.model}`) : '';
-  $('#deviceName').textContent = label;
-  $('#deviceName').classList.remove('hidden');
+  $('#addDeviceBtn')?.classList.remove('hidden');
   $('#forgetBtn').classList.remove('hidden');
 }
 
@@ -320,6 +339,7 @@ async function startNewSpace(notice = '') {
   files = [];
   sentHistory = [];
   devices = [];
+  lastOtherCount = null;
   invite = null;
   filesInitialized = false;
   announcedFileIds.clear();
@@ -361,6 +381,7 @@ async function pairDevice({ code, token: inviteToken } = {}) {
   files = [];
   sentHistory = [];
   devices = [];
+  lastOtherCount = null;
   invite = null;
   filesInitialized = false;
   announcedFileIds.clear();
@@ -553,23 +574,24 @@ async function loadInvite({ base = '' } = {}) {
 
 function renderInvite() {
   if (!invite) {
-    for (const code of [$('#pairCode'), $('#landingCode')]) {
+    for (const code of [$('#pairCode'), $('#landingCode'), $('#navPairCode')]) {
       if (code) code.textContent = '------';
     }
-    for (const input of [$('#joinUrl'), $('#landingJoinUrl')]) {
+    for (const input of [$('#joinUrl'), $('#landingJoinUrl'), $('#navJoinUrl')]) {
       if (input) input.value = '';
     }
-    for (const qr of [$('#inviteQr'), $('#landingQr')]) {
+    for (const qr of [$('#inviteQr'), $('#landingQr'), $('#navInviteQr')]) {
       if (qr) qr.removeAttribute('src');
     }
     $('#landingQrWrap')?.classList.add('hidden');
+    $('#navQrWrap')?.classList.add('hidden');
     $('#inviteQr')?.parentElement.classList.add('hidden');
     return;
   }
-  for (const code of [$('#pairCode'), $('#landingCode')]) {
+  for (const code of [$('#pairCode'), $('#landingCode'), $('#navPairCode')]) {
     if (code) code.textContent = invite.code;
   }
-  for (const input of [$('#joinUrl'), $('#landingJoinUrl')]) {
+  for (const input of [$('#joinUrl'), $('#landingJoinUrl'), $('#navJoinUrl')]) {
     if (input) input.value = invite.joinUrl;
   }
   const qr = $('#inviteQr');
@@ -580,6 +602,16 @@ function renderInvite() {
     } else {
       qr.removeAttribute('src');
       qr.parentElement.classList.add('hidden');
+    }
+  }
+  const navQr = $('#navInviteQr');
+  if (navQr) {
+    if (invite.qr) {
+      navQr.src = invite.qr;
+      $('#navQrWrap').classList.remove('hidden');
+    } else {
+      navQr.removeAttribute('src');
+      $('#navQrWrap').classList.add('hidden');
     }
   }
   const landingQr = $('#landingQr');
@@ -606,28 +638,48 @@ function updateSendAvailability() {
   const input = $('#sendFileInput');
   const zone = $('#sendDrop');
   const warning = $('#sendWarning');
+  const fileBtn = $('#sendFileBtn');
   if (!select || !input || !zone || !warning) return;
   select.disabled = !hasDevices;
   input.disabled = !hasDevices;
   zone.classList.toggle('is-disabled', !hasDevices);
+  zone.setAttribute('aria-disabled', String(!hasDevices));
+  fileBtn?.classList.toggle('is-disabled', !hasDevices);
   warning.classList.toggle('hidden', hasDevices);
 }
 
 function renderTargets() {
   const select = $('#targetSelect');
-  const current = select.value || 'all';
+  if (!select) return;
+  const others = otherDevices();
+  const current = select.value || '';
+  const previousCount = lastOtherCount;
+  lastOtherCount = others.length;
+
   select.innerHTML = '';
-  const all = document.createElement('option');
-  all.value = 'all';
-  all.textContent = 'Tous les appareils';
-  select.append(all);
-  for (const device of otherDevices()) {
+  if (others.length !== 1) {
+    const all = document.createElement('option');
+    all.value = 'all';
+    all.textContent = 'Tous les appareils';
+    select.append(all);
+  }
+  for (const device of others) {
     const option = document.createElement('option');
     option.value = device.id;
     option.textContent = device.name;
     select.append(option);
   }
-  select.value = [...select.options].some((option) => option.value === current) ? current : 'all';
+
+  const values = new Set([...select.options].map((option) => option.value));
+  let next = current && values.has(current) ? current : 'all';
+  if (!values.has('all')) {
+    next = others[0].id;
+  }
+  if (others.length > 1 && previousCount !== null && previousCount !== others.length) {
+    next = 'all';
+  }
+  select.value = next;
+  select.closest('.send-target')?.classList.toggle('hidden', others.length === 1);
 }
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp', 'tif', 'tiff']);
@@ -778,9 +830,34 @@ async function saveFileToDevice(file, button) {
   }
 }
 
+const CODE_EXTENSIONS = new Set([
+  'js', 'ts', 'jsx', 'tsx', 'json', 'html', 'css', 'scss', 'py', 'java', 'c', 'cpp', 'cs', 'php',
+  'rb', 'go', 'rs', 'sh', 'sql', 'xml', 'yml', 'yaml',
+]);
+const ARCHIVE_EXTENSIONS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz']);
+const DOC_EXTENSIONS = new Set(['doc', 'docx', 'txt', 'rtf', 'odt', 'xls', 'xlsx', 'ppt', 'pptx', 'csv']);
+
+function fileVisualKind(file) {
+  const ext = fileExtension(file.name);
+  if (ext === 'pdf') return { kind: 'pdf', label: 'pdf' };
+  if (CODE_EXTENSIONS.has(ext)) return { kind: 'code', label: ext };
+  if (ARCHIVE_EXTENSIONS.has(ext)) return { kind: 'zip', label: ext };
+  if (IMAGE_EXTENSIONS.has(ext)) return { kind: 'image', label: ext };
+  if (VIDEO_EXTENSIONS.has(ext)) return { kind: 'video', label: ext };
+  if (DOC_EXTENSIONS.has(ext)) return { kind: 'doc', label: ext };
+  return { kind: 'doc', label: ext || 'file' };
+}
+
 function createFileItem(file, { action, meta }) {
   const item = document.createElement('li');
   item.className = 'file-item';
+
+  const visual = fileVisualKind(file);
+  const icon = document.createElement('div');
+  icon.className = `file-icon file-icon--${visual.kind}`;
+  icon.dataset.ext = visual.label.slice(0, 4);
+  icon.innerHTML =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5h7l5 5V21.5H6Z"/><path d="M13 2.5v5h5"/></svg>';
 
   const main = document.createElement('div');
   main.className = 'file-main';
@@ -792,7 +869,7 @@ function createFileItem(file, { action, meta }) {
   info.textContent = meta;
   main.append(name, info);
 
-  item.append(main);
+  item.append(icon, main);
   if (action) item.append(action);
   return item;
 }
@@ -800,8 +877,10 @@ function createFileItem(file, { action, meta }) {
 function renderReceived() {
   const list = $('#receivedList');
   const empty = $('#receivedEmpty');
+  const block = $('#receivedBlock');
   list.innerHTML = '';
   empty.classList.toggle('hidden', files.length > 0 || hasActiveIncomingTransfer());
+  block?.classList.toggle('hidden', files.length === 0);
   for (const file of files) {
     const status = savedIds.has(file.id) ? 'Enregistré' : 'Reçu';
     const meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName} · ${status}`;
@@ -842,7 +921,7 @@ function renderHistory() {
       : 'vers tous les appareils';
     const meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · ${target}`;
     const action = document.createElement('a');
-    action.className = 'ghost small';
+    action.className = 'download small';
     action.textContent = 'Télécharger';
     action.href = fileDownloadUrl(file);
     action.setAttribute('download', file.name);
@@ -850,30 +929,77 @@ function renderHistory() {
   }
 }
 
+const DEVICE_ICONS = {
+  phone:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>',
+  tablet:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>',
+  laptop:
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2.5 19h19"/></svg>'
+};
+
+function deviceIconKind(device) {
+  const label = `${device.name || ''} ${device.model || ''}`.toLowerCase();
+  if (/ipad|tablet|tab/.test(label)) return 'tablet';
+  if (/iphone|android|phone|pixel|galaxy|mobile|téléphone/.test(label)) return 'phone';
+  return 'laptop';
+}
+
+async function revokeConnectedDevice(device, button) {
+  if (!window.confirm(`Révoquer « ${device.name} » ? Cet appareil devra se reconnecter.`)) return;
+  button.disabled = true;
+  try {
+    await api(`/api/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE' });
+    await refreshData();
+    showToast('Appareil révoqué.');
+  } catch (error) {
+    button.disabled = false;
+    showToast(error.message, 'bad');
+  }
+}
+
 function renderDevices() {
   const list = $('#deviceList');
   const empty = $('#devicesEmpty');
+  const count = $('#deviceCount');
+  const addBtn = $('#devicesAddBtn');
   if (!list || !empty) return;
+  const others = devices.filter((device) => !me || device.id !== me.id);
+  if (count) count.textContent = `(${others.length})`;
+  addBtn?.classList.toggle('hidden', others.length > 0);
   list.innerHTML = '';
-  empty.classList.toggle('hidden', devices.length > 0);
-  for (const device of devices) {
+  empty.classList.toggle('hidden', others.length > 0);
+  for (const device of others) {
     const item = document.createElement('li');
     item.className = 'device-item';
+
+    const icon = document.createElement('div');
+    icon.className = 'device-icon';
+    icon.innerHTML = DEVICE_ICONS[deviceIconKind(device)];
 
     const main = document.createElement('div');
     main.className = 'device-main';
     const title = document.createElement('div');
     title.className = 'device-title';
-    const current = me && device.id === me.id;
-    title.textContent = current ? `${device.name} (vous)` : device.name;
+    title.textContent = device.name;
     const meta = document.createElement('div');
     meta.className = 'device-meta';
-    meta.textContent =
-      device.model && device.model !== device.name
-        ? `${device.model} · ${formatDate(device.lastSeenAt)}`
-        : formatDate(device.lastSeenAt);
+    const status = document.createElement('span');
+    status.className = 'device-status';
+    status.textContent = 'En ligne';
+    meta.append(status, document.createTextNode(formatDate(device.lastSeenAt)));
     main.append(title, meta);
-    item.append(main);
+
+    const action = document.createElement('button');
+    action.className = 'device-more';
+    action.type = 'button';
+    action.title = 'Révoquer cet appareil';
+    action.setAttribute('aria-label', `Révoquer ${device.name}`);
+    action.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+    action.addEventListener('click', () => revokeConnectedDevice(device, action));
+
+    item.append(icon, main, action);
     list.append(item);
   }
 }
@@ -1164,13 +1290,83 @@ function bindUi() {
   });
 
   $('#forgetBtn').addEventListener('click', leaveSpace);
-  $('#openPairBtn').addEventListener('click', () => {
+
+  $('#addDeviceBtn')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setAccountMenu(false);
+    const menu = $('#addDeviceMenu');
+    setAddDeviceMenu(menu.classList.contains('hidden'));
+  });
+
+  $('#accountBtn')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const menu = $('#accountMenu');
+    const willOpen = menu.classList.contains('hidden');
+    setAccountMenu(willOpen);
+    if (willOpen) setAddDeviceMenu(false);
+  });
+
+  $('#createLinkBtn')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setAccountMenu(false);
+    setAddDeviceMenu(true);
+  });
+
+  $('#devicesAddBtn')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setAccountMenu(false);
+    setAddDeviceMenu(true);
+  });
+
+  $('#devicesViewAddBtn')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setAccountMenu(false);
+    setAddDeviceMenu(true);
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('.account')) {
+      setAddDeviceMenu(false);
+      setAccountMenu(false);
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      setAddDeviceMenu(false);
+      setAccountMenu(false);
+    }
+  });
+
+  const setActiveTab = (name) => {
+    document.querySelectorAll('.nav-tab').forEach((tab) => {
+      tab.classList.toggle('is-active', tab.dataset.tab === name);
+    });
+    const dashboard = $('.dashboard');
+    if (dashboard) dashboard.dataset.view = name;
+  };
+
+  document.querySelectorAll('.nav-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      setAddDeviceMenu(false);
+      setAccountMenu(false);
+      setActiveTab(tab.dataset.tab);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  });
+
+  $('#historyViewAll')?.addEventListener('click', () => {
+    setActiveTab('history');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  $('#openPairBtn')?.addEventListener('click', () => {
     pairingManual = true;
     viewMode = 'pairing';
     showPairView();
   });
 
-  $('#applyBase').addEventListener('click', async () => {
+  $('#applyBase')?.addEventListener('click', async () => {
     try {
       await loadInvite({ base: $('#publicBase').value.trim() });
       showToast('Lien de connexion mis à jour.');
@@ -1200,7 +1396,12 @@ function bindUi() {
 
   const copyLink = (input) => copyValue(input.value, 'Lien');
 
-  $('#copyJoinUrl').addEventListener('click', () => copyLink($('#joinUrl')));
+  $('#copyJoinUrl')?.addEventListener('click', () => copyLink($('#joinUrl')));
+  $('#navCopyJoinUrl')?.addEventListener('click', () => copyLink($('#navJoinUrl')));
+  $('#navCopyCode')?.addEventListener('click', () => {
+    const code = $('#navPairCode').textContent.trim();
+    if (/^\d{6}$/.test(code)) copyValue(code, 'Code');
+  });
   $('#landingCopyJoinUrl').addEventListener('click', () => copyLink($('#landingJoinUrl')));
   $('#landingCopyCode').addEventListener('click', () => {
     const code = $('#landingCode').textContent.trim();

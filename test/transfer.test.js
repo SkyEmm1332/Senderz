@@ -378,6 +378,35 @@ test('un appareil peut quitter son espace', async () => {
   assert.equal(sessionAfter.response.status, 401);
 });
 
+test('un appareil peut retirer un autre appareil de son espace', async () => {
+  const alpha = await register('Alpha retire');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta retire');
+  const outsider = await register('Intrus retire');
+
+  const denied = await fetch(`${base}/api/devices/${beta.device.id}`, {
+    method: 'DELETE',
+    headers: authHeaders(outsider.token),
+  });
+  assert.equal(denied.status, 404);
+
+  const stillThere = await listDevices(alpha.token);
+  assert.ok(stillThere.data.devices.some((device) => device.id === beta.device.id));
+
+  const removed = await fetch(`${base}/api/devices/${beta.device.id}`, {
+    method: 'DELETE',
+    headers: authHeaders(alpha.token),
+  });
+  assert.equal(removed.status, 204);
+
+  const after = await listDevices(alpha.token);
+  assert.equal(after.data.devices.length, 1);
+  assert.ok(!after.data.devices.some((device) => device.id === beta.device.id));
+
+  const sessionAfter = await json('/api/session', { headers: authHeaders(beta.token) });
+  assert.equal(sessionAfter.response.status, 401);
+});
+
 test('un appareil ne peut pas rejoindre son propre espace', async () => {
   const alpha = await register('Alpha propre');
   const alphaInvite = await invite(alpha.token);
