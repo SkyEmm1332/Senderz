@@ -111,6 +111,64 @@ function rememberSavedIds() {
   localStorage.setItem(SAVED_KEY, JSON.stringify([...savedIds].slice(-2000)));
 }
 
+const P2P_DB = 'senderz-p2p';
+const P2P_STORE = 'blobs';
+const memoryBlobs = new Map();
+let p2pDbPromise = null;
+
+function openP2pDb() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  if (!p2pDbPromise) {
+    p2pDbPromise = new Promise((resolve) => {
+      try {
+        const request = indexedDB.open(P2P_DB, 1);
+        request.onupgradeneeded = () => request.result.createObjectStore(P2P_STORE);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  return p2pDbPromise;
+}
+
+async function storeBlob(id, blob) {
+  memoryBlobs.set(id, blob);
+  const db = await openP2pDb();
+  if (!db) return;
+  await new Promise((resolve) => {
+    const tx = db.transaction(P2P_STORE, 'readwrite');
+    tx.objectStore(P2P_STORE).put(blob, id);
+    tx.oncomplete = resolve;
+    tx.onerror = resolve;
+    tx.onabort = resolve;
+  });
+}
+
+async function getStoredBlob(id) {
+  if (memoryBlobs.has(id)) return memoryBlobs.get(id);
+  const db = await openP2pDb();
+  if (!db) return null;
+  const blob = await new Promise((resolve) => {
+    const tx = db.transaction(P2P_STORE, 'readonly');
+    const request = tx.objectStore(P2P_STORE).get(id);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => resolve(null);
+  });
+  if (blob) memoryBlobs.set(id, blob);
+  return blob;
+}
+
+async function downloadFile(file) {
+  const blob = await getStoredBlob(file.id);
+  if (blob) {
+    triggerDownload(blob, file.name);
+    return;
+  }
+  triggerFileDownload(file);
+}
+
 function updateReceivedHint() {
   const hint = $('#receivedHint');
   if (!hint) return;
@@ -141,9 +199,12 @@ function triggerDownload(blob, name) {
 }
 
 async function fetchShareFile(file) {
-  const response = await fetch(fileDownloadUrl(file), { headers: authHeaders() });
-  if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
-  const blob = await response.blob();
+  const stored = await getStoredBlob(file.id);
+  const blob = stored || (await (async () => {
+    const response = await fetch(fileDownloadUrl(file), { headers: authHeaders() });
+    if (!response.ok) throw new Error(`Téléchargement impossible (${response.status})`);
+    return response.blob();
+  })());
   const type =
     blob.type && blob.type !== 'application/octet-stream' ? blob.type : fileMimeType(file.name);
   return new File([blob], file.name, { type });
@@ -161,7 +222,7 @@ async function persistReceivedFiles() {
   let downloaded = 0;
   try {
     for (const file of pending) {
-      triggerFileDownload(file);
+      await downloadFile(file);
       savedIds.add(file.id);
       rememberSavedIds();
       downloaded += 1;
@@ -369,6 +430,7 @@ async function pairDevice({ code, token: inviteToken } = {}) {
       events.close();
       events = null;
     }
+    closePeerConnections();
     try {
       await api('/api/session', { method: 'DELETE' });
     } catch {
@@ -418,6 +480,7 @@ async function leaveSpace() {
     events.close();
     events = null;
   }
+  closePeerConnections();
   token = '';
   me = null;
   files = [];
@@ -446,6 +509,7 @@ async function resetSession(message = '') {
     events.close();
     events = null;
   }
+  closePeerConnections();
   token = '';
   me = null;
   files = [];
@@ -898,11 +962,13 @@ function renderReceived() {
       action.textContent = 'Dans Fichiers';
       action.addEventListener('click', () => saveFileToDevice(file, action));
     } else {
-      action = document.createElement('a');
+      action = document.createElement('button');
+      action.type = 'button';
       action.className = 'download small';
       action.textContent = 'Télécharger';
-      action.href = fileDownloadUrl(file);
-      action.setAttribute('download', file.name);
+      action.addEventListener('click', () => {
+        downloadFile(file).catch(() => showToast('Téléchargement impossible.', 'bad'));
+      });
     }
     list.append(createFileItem(file, { action, meta }));
   }
@@ -920,11 +986,13 @@ function renderHistory() {
       ? `vers ${devices.find((device) => device.id === file.targetDeviceId)?.name || 'un appareil'}`
       : 'vers tous les appareils';
     const meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · ${target}`;
-    const action = document.createElement('a');
+    const action = document.createElement('button');
+    action.type = 'button';
     action.className = 'download small';
     action.textContent = 'Télécharger';
-    action.href = fileDownloadUrl(file);
-    action.setAttribute('download', file.name);
+    action.addEventListener('click', () => {
+      downloadFile(file).catch(() => showToast('Téléchargement impossible.', 'bad'));
+    });
     list.append(createFileItem(file, { action, meta }));
   }
 }
@@ -1156,6 +1224,16 @@ function connectEvents() {
       // ignore malformed transfer events
     }
   });
+  events.addEventListener('peer-signal', (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      handlePeerSignal(data.fromDeviceId, data.signal).catch((error) => {
+        console.warn('Signal direct ignoré', error);
+      });
+    } catch {
+      // ignore malformed signal events
+    }
+  });
   events.onerror = () => setStatus('offline', 'Reconnexion…');
   events.onopen = () => {
     setStatus('online', 'Connecté');
@@ -1178,7 +1256,326 @@ function startRealtimeFallback() {
   });
 }
 
-function uploadOne(file, target) {
+const P2P_CHUNK_SIZE = 64 * 1024;
+const P2P_MAX_FILE_SIZE = 512 * 1024 * 1024;
+const P2P_OPEN_TIMEOUT_MS = 10000;
+const P2P_ACK_TIMEOUT_MS = 60000;
+const P2P_BUFFER_HIGH = 4 * 1024 * 1024;
+const P2P_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+const peerEntries = new Map();
+let rtcIceServers = P2P_ICE_SERVERS;
+let rtcConfigPromise = null;
+
+function loadRtcConfig() {
+  if (!rtcConfigPromise) {
+    rtcConfigPromise = api('/api/rtc-config')
+      .then((data) => {
+        if (Array.isArray(data?.iceServers) && data.iceServers.length) {
+          rtcIceServers = data.iceServers;
+        }
+      })
+      .catch(() => {});
+  }
+  return rtcConfigPromise;
+}
+
+function randomId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function p2pSupported() {
+  return 'RTCPeerConnection' in window;
+}
+
+function closePeerConnections() {
+  for (const entry of peerEntries.values()) {
+    try {
+      entry.pc.close();
+    } catch {
+      // ignore
+    }
+  }
+  peerEntries.clear();
+}
+
+async function postPeerSignal(targetDeviceId, signal) {
+  await api('/api/peer/signal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetDeviceId, signal }),
+  });
+}
+
+function attachDataChannel(entry, channel) {
+  entry.channel = channel;
+  channel.binaryType = 'arraybuffer';
+  channel.onopen = () => entry.openResolve?.(entry);
+  channel.onclose = () => entry.openReject?.(new Error('Lien direct fermé'));
+  channel.onerror = () => entry.openReject?.(new Error('Lien direct en erreur'));
+  channel.onmessage = (event) => {
+    handlePeerMessage(entry, event.data).catch((error) => console.warn('P2P message', error));
+  };
+}
+
+function createPeerEntry(deviceId, { initiator }) {
+  const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
+  const entry = {
+    deviceId,
+    pc,
+    channel: null,
+    initiated: false,
+    pendingCandidates: [],
+    acks: new Map(),
+    receiving: null,
+  };
+  entry.openPromise = new Promise((resolve, reject) => {
+    entry.openResolve = resolve;
+    entry.openReject = reject;
+  });
+  entry.openPromise.catch(() => {});
+
+  pc.onicecandidate = (event) => {
+    if (!event.candidate) return;
+    postPeerSignal(deviceId, { type: 'ice', candidate: event.candidate }).catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState !== 'failed' && pc.connectionState !== 'closed') return;
+    entry.openReject?.(new Error('Connexion directe interrompue'));
+    peerEntries.delete(deviceId);
+    try {
+      pc.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  if (initiator) {
+    attachDataChannel(entry, pc.createDataChannel('senderz-file', { ordered: true }));
+  } else {
+    pc.ondatachannel = (event) => attachDataChannel(entry, event.channel);
+  }
+  peerEntries.set(deviceId, entry);
+  return entry;
+}
+
+async function flushPeerCandidates(entry) {
+  if (!entry.pc.remoteDescription) return;
+  const candidates = entry.pendingCandidates.splice(0);
+  for (const candidate of candidates) {
+    await entry.pc.addIceCandidate(candidate).catch(() => {});
+  }
+}
+
+async function handlePeerSignal(fromDeviceId, signal) {
+  if (!fromDeviceId || !signal || typeof signal !== 'object') return;
+  await loadRtcConfig();
+  let entry = peerEntries.get(fromDeviceId);
+
+  if (signal.type === 'offer') {
+    if (!entry) entry = createPeerEntry(fromDeviceId, { initiator: false });
+    await entry.pc.setRemoteDescription(signal.sdp);
+    await flushPeerCandidates(entry);
+    const answer = await entry.pc.createAnswer();
+    await entry.pc.setLocalDescription(answer);
+    await postPeerSignal(fromDeviceId, { type: 'answer', sdp: entry.pc.localDescription });
+    return;
+  }
+
+  if (!entry) entry = createPeerEntry(fromDeviceId, { initiator: false });
+
+  if (signal.type === 'answer') {
+    if (entry.pc.signalingState !== 'have-local-offer') return;
+    await entry.pc.setRemoteDescription(signal.sdp);
+    await flushPeerCandidates(entry);
+  } else if (signal.type === 'ice') {
+    if (entry.pc.remoteDescription) {
+      await entry.pc.addIceCandidate(signal.candidate).catch(() => {});
+    } else {
+      entry.pendingCandidates.push(signal.candidate);
+    }
+  }
+}
+
+async function ensurePeerChannel(deviceId) {
+  await loadRtcConfig();
+  let entry = peerEntries.get(deviceId);
+  if (!entry) entry = createPeerEntry(deviceId, { initiator: true });
+  if (entry.channel && entry.channel.readyState === 'open') return entry;
+
+  if (!entry.initiated) {
+    entry.initiated = true;
+    const offer = await entry.pc.createOffer();
+    await entry.pc.setLocalDescription(offer);
+    await postPeerSignal(deviceId, { type: 'offer', sdp: entry.pc.localDescription });
+  }
+
+  let timer = null;
+  try {
+    return await Promise.race([
+      entry.openPromise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          if (peerEntries.get(deviceId) === entry) peerEntries.delete(deviceId);
+          try {
+            entry.pc.close();
+          } catch {
+            // ignore
+          }
+          reject(new Error('Connexion directe indisponible'));
+        }, P2P_OPEN_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function waitForChannelBuffer(channel) {
+  return new Promise((resolve) => {
+    if (channel.readyState !== 'open' || channel.bufferedAmount < P2P_BUFFER_HIGH) {
+      resolve();
+      return;
+    }
+    let timer = null;
+    const done = () => {
+      channel.removeEventListener('bufferedamountlow', done);
+      channel.removeEventListener('close', done);
+      clearTimeout(timer);
+      resolve();
+    };
+    channel.bufferedAmountLowThreshold = P2P_BUFFER_HIGH / 2;
+    channel.addEventListener('bufferedamountlow', done);
+    channel.addEventListener('close', done);
+    timer = setTimeout(done, 8000);
+  });
+}
+
+function waitForPeerAck(entry, id) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      entry.acks.delete(id);
+      reject(new Error('Accusé de réception manquant'));
+    }, P2P_ACK_TIMEOUT_MS);
+    entry.acks.set(id, () => {
+      clearTimeout(timer);
+      entry.acks.delete(id);
+      resolve();
+    });
+  });
+}
+
+async function handlePeerMessage(entry, data) {
+  if (typeof data === 'string') {
+    let message = null;
+    try {
+      message = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (!message || typeof message !== 'object') return;
+    if (message.type === 'file-start') {
+      entry.receiving = {
+        id: String(message.id || ''),
+        name: String(message.name || 'fichier'),
+        size: Number(message.size) || 0,
+        mime: String(message.mime || 'application/octet-stream'),
+        chunks: [],
+        received: 0,
+      };
+      showUploadProgress(`Réception · ${entry.receiving.name}`, 0);
+    } else if (message.type === 'file-end') {
+      await finishIncomingPeerFile(entry);
+    } else if (message.type === 'file-received') {
+      entry.acks.get(message.id)?.();
+    }
+    return;
+  }
+
+  const incoming = entry.receiving;
+  if (!incoming) return;
+  const buffer = data instanceof ArrayBuffer ? data : await data.arrayBuffer();
+  incoming.chunks.push(buffer);
+  incoming.received += buffer.byteLength;
+  if (incoming.size > 0) {
+    showUploadProgress(
+      `Réception · ${incoming.name}`,
+      Math.min(100, (incoming.received / incoming.size) * 100),
+    );
+  }
+}
+
+async function finishIncomingPeerFile(entry) {
+  const incoming = entry.receiving;
+  if (!incoming) return;
+  entry.receiving = null;
+  const blob = new Blob(incoming.chunks, { type: incoming.mime });
+  incoming.chunks = [];
+  await storeBlob(incoming.id, blob);
+  try {
+    entry.channel?.send(JSON.stringify({ type: 'file-received', id: incoming.id }));
+  } catch {
+    // ignore
+  }
+  showUploadProgress(`Reçu · ${incoming.name}`, 100);
+  hideUploadProgress();
+  showToast(`Fichier reçu en direct · ${incoming.name}`);
+  refreshRealtime().catch(() => {});
+}
+
+async function sendFileOverPeer(file, deviceId, onProgress) {
+  const entry = await ensurePeerChannel(deviceId);
+  const channel = entry.channel;
+  if (!channel || channel.readyState !== 'open') throw new Error('Lien direct indisponible');
+
+  const transferId = randomId();
+  channel.send(
+    JSON.stringify({
+      type: 'file-start',
+      id: transferId,
+      name: file.name,
+      size: file.size,
+      mime: file.type || 'application/octet-stream',
+    }),
+  );
+
+  let sent = 0;
+  while (sent < file.size) {
+    if (channel.readyState !== 'open') throw new Error('Lien direct interrompu');
+    await waitForChannelBuffer(channel);
+    const buffer = await file.slice(sent, sent + P2P_CHUNK_SIZE).arrayBuffer();
+    channel.send(buffer);
+    sent += buffer.byteLength;
+    if (onProgress) onProgress(sent, file.size);
+  }
+
+  const ack = waitForPeerAck(entry, transferId);
+  channel.send(JSON.stringify({ type: 'file-end', id: transferId }));
+  await ack;
+  await storeBlob(transferId, file);
+  return transferId;
+}
+
+async function registerPeerTransfer({ id, name, size, targetDeviceId }) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await api('/api/peer/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, name, size, targetDeviceId }),
+      });
+      return;
+    } catch (error) {
+      if (attempt === 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+}
+
+function uploadOne(file, target, onProgress) {
   return new Promise((resolve, reject) => {
     const params = new URLSearchParams({ name: file.name });
     if (target) params.set('target', target);
@@ -1186,6 +1583,11 @@ function uploadOne(file, target) {
     xhr.open('POST', `/api/files?${params.toString()}`);
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    if (onProgress) {
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(event.loaded, event.total);
+      };
+    }
     xhr.onload = () => {
       let data = null;
       try {
@@ -1216,11 +1618,41 @@ async function sendFiles(fileList, { target }) {
     return;
   }
   uploading = true;
+  const totalBytes = selected.reduce((sum, file) => sum + (file.size || 0), 0);
+  const directTarget = target && target !== 'all' && p2pSupported() ? target : '';
+  let completedBytes = 0;
   try {
     for (let index = 0; index < selected.length; index += 1) {
       const file = selected[index];
-      showUploadProgress(`Envoi ${index + 1}/${selected.length} · ${file.name}`, 0);
-      await uploadOne(file, target);
+      const label = `Envoi ${index + 1}/${selected.length} · ${file.name}`;
+      showUploadProgress(label, totalBytes ? (completedBytes / totalBytes) * 100 : 0);
+      const report = (loaded) => {
+        const percent = totalBytes ? ((completedBytes + loaded) / totalBytes) * 100 : 0;
+        showUploadProgress(label, percent);
+      };
+      let sentDirectly = false;
+      if (directTarget && file.size <= P2P_MAX_FILE_SIZE) {
+        try {
+          showUploadProgress(`${label} · direct`, totalBytes ? (completedBytes / totalBytes) * 100 : 0);
+          const transferId = await sendFileOverPeer(file, directTarget, report);
+          sentDirectly = true;
+          try {
+            await registerPeerTransfer({
+              id: transferId,
+              name: file.name,
+              size: file.size,
+              targetDeviceId: directTarget,
+            });
+          } catch (error) {
+            console.warn('Historique direct non synchronisé', error);
+          }
+        } catch (error) {
+          console.warn('Envoi direct impossible, repli serveur', error);
+          showUploadProgress(label, totalBytes ? (completedBytes / totalBytes) * 100 : 0);
+        }
+      }
+      if (!sentDirectly) await uploadOne(file, target, report);
+      completedBytes += file.size || 0;
     }
     showToast(`${selected.length} fichier(s) envoyé(s).`);
     await refreshData();
@@ -1414,6 +1846,7 @@ function bindUi() {
 }
 
 applyLocalOnlyUi();
+$('#codeInput').value = '';
 bindUi();
 startRealtimeFallback();
 init();

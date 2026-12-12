@@ -53,7 +53,28 @@ export function publicFile(file) {
     ownerName: file.ownerName,
     targetDeviceId: file.targetDeviceId,
     createdAt: file.createdAt,
+    p2p: Boolean(file.p2p),
   };
+}
+
+export function registerPeerFile({ id, name, size, owner, targetDeviceId, roomId }) {
+  const existing = files.find((file) => file.id === id);
+  if (existing) return publicFile(existing);
+  const file = {
+    id,
+    roomId: roomId || 'default',
+    name: safeFilename(name),
+    size: Number(size) || 0,
+    ownerDeviceId: owner.id || null,
+    ownerName: owner.name || 'Appareil',
+    targetDeviceId: targetDeviceId || null,
+    storedPath: null,
+    p2p: true,
+    createdAt: new Date().toISOString(),
+  };
+  files = [file, ...files];
+  save();
+  return publicFile(file);
 }
 
 export async function saveUpload({
@@ -154,7 +175,7 @@ export async function saveUpload({
 }
 
 function availableFiles() {
-  const available = files.filter((file) => fs.existsSync(file.storedPath));
+  const available = files.filter((file) => file.p2p || fs.existsSync(file.storedPath));
   if (available.length !== files.length) {
     files = available;
     save();

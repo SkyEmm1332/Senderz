@@ -6,7 +6,7 @@ import QRCode from 'qrcode';
 import { MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
 import { createDevice, getDevice, listDevices, revokeDevice } from './devices.js';
 import { clientIp, requireActor, resolveActor } from './auth.js';
-import { addEventClient, broadcastRefresh, broadcastTransfer } from './events.js';
+import { addEventClient, broadcastRefresh, broadcastTransfer, sendToDevice } from './events.js';
 import {
   canAccessFile,
   canAccessPending,
@@ -15,6 +15,7 @@ import {
   getPendingUpload,
   listFiles,
   listSentFiles,
+  registerPeerFile,
   saveUpload,
 } from './files.js';
 import { findInvite, getInvite } from './pairing.js';
@@ -78,6 +79,24 @@ export function createApp() {
 
   app.get('/api/health', (req, res) => {
     res.json({ ok: true, name: 'Senderz', version: '1.0.0' });
+  });
+
+  app.get('/api/rtc-config', requireActor, (req, res) => {
+    const iceServers = [
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+    ];
+    const turnUrls = String(process.env.SENDERZ_TURN_URL || '')
+      .split(',')
+      .map((url) => url.trim())
+      .filter(Boolean);
+    if (turnUrls.length) {
+      iceServers.push({
+        urls: turnUrls,
+        username: process.env.SENDERZ_TURN_USERNAME || '',
+        credential: process.env.SENDERZ_TURN_CREDENTIAL || '',
+      });
+    }
+    res.json({ iceServers });
   });
 
   app.post('/api/register', (req, res) => {
@@ -239,6 +258,55 @@ export function createApp() {
     }
   });
 
+  app.post('/api/peer/files', requireActor, (req, res) => {
+    const { id, name, size, targetDeviceId } = req.body || {};
+    const fileSize = Number(size);
+    if (!id || typeof id !== 'string' || id.length > 100) {
+      return res.status(400).json({ error: 'Identifiant de fichier invalide' });
+    }
+    if (!name || typeof name !== 'string') {
+      return res.status(400).json({ error: 'Nom de fichier manquant' });
+    }
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_FILE_SIZE) {
+      return res.status(400).json({ error: 'Taille de fichier invalide' });
+    }
+    const target = String(targetDeviceId || '').trim();
+    const other = listDevices(req.actor.roomId).find((device) => device.id === target);
+    if (!other || other.id === req.actor.device.id) {
+      return res.status(400).json({ error: 'Destinataire introuvable' });
+    }
+    const file = registerPeerFile({
+      id,
+      name,
+      size: fileSize,
+      owner: req.actor.device,
+      targetDeviceId: other.id,
+      roomId: req.actor.roomId,
+    });
+    broadcastRefresh('files', req.actor.roomId);
+    return res.status(201).json({ file });
+  });
+
+  app.post('/api/peer/signal', requireActor, (req, res) => {
+    const { targetDeviceId, signal } = req.body || {};
+    const target = String(targetDeviceId || '').trim();
+    if (!target || !signal || typeof signal !== 'object') {
+      return res.status(400).json({ error: 'Signal invalide' });
+    }
+    if (target === req.actor.device.id) {
+      return res.status(400).json({ error: 'Destinataire invalide' });
+    }
+    if (!getDevice(target, req.actor.roomId)) {
+      return res.status(404).json({ error: 'Destinataire introuvable' });
+    }
+    const delivered = sendToDevice(req.actor.roomId, target, 'peer-signal', {
+      fromDeviceId: req.actor.device.id,
+      signal,
+    });
+    if (!delivered) return res.status(409).json({ error: 'Appareil hors ligne' });
+    return res.status(202).json({ ok: true });
+  });
+
   app.get('/api/files/:id/download', requireActor, (req, res, next) => {
     const pending = getPendingUpload(req.params.id);
     if (pending) {
@@ -257,7 +325,7 @@ export function createApp() {
     }
 
     const file = getFile(req.params.id);
-    if (!file || !canAccessFile(file, req.actor) || !fs.existsSync(file.storedPath)) {
+    if (!file || file.p2p || !canAccessFile(file, req.actor) || !fs.existsSync(file.storedPath)) {
       return res.status(404).json({ error: 'Fichier introuvable' });
     }
     return res.download(file.storedPath, file.name, (error) => {

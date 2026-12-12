@@ -437,3 +437,85 @@ test('un code d’appairage invalide est refusé', async () => {
   });
   assert.equal(response.status, 401);
 });
+
+async function nextEvent(reader, eventName, timeout = 5000) {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop();
+    for (const block of blocks) {
+      if (!block.startsWith(`event: ${eventName}`)) continue;
+      const data = block
+        .split('\n')
+        .find((line) => line.startsWith('data: '))
+        ?.slice(6);
+      if (data) return JSON.parse(data);
+    }
+  }
+  throw new Error(`Événement ${eventName} manquant`);
+}
+
+test('le signal WebRTC est transmis à l’appareil ciblé', async () => {
+  const alpha = await register('Alpha signal');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta signal');
+
+  const events = openEvents(beta.token);
+  const reader = await events.ready;
+  try {
+    const sent = await json('/api/peer/signal', {
+      method: 'POST',
+      headers: authHeaders(alpha.token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        targetDeviceId: beta.device.id,
+        signal: { type: 'offer', sdp: { type: 'offer', sdp: 'v=0' } },
+      }),
+    });
+    assert.equal(sent.response.status, 202);
+
+    const event = await nextEvent(reader, 'peer-signal');
+    assert.equal(event.fromDeviceId, alpha.device.id);
+    assert.equal(event.signal.type, 'offer');
+    assert.equal(event.signal.sdp.sdp, 'v=0');
+  } finally {
+    events.controller.abort();
+    await reader.cancel().catch(() => {});
+  }
+});
+
+test('un fichier P2P est enregistré pour le destinataire sans stockage serveur', async () => {
+  const alpha = await register('Alpha p2p');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta p2p');
+  const id = `p2p-${Date.now()}`;
+
+  const registered = await json('/api/peer/files', {
+    method: 'POST',
+    headers: authHeaders(alpha.token, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      id,
+      name: 'video.mp4',
+      size: 2048,
+      targetDeviceId: beta.device.id,
+    }),
+  });
+  assert.equal(registered.response.status, 201);
+  assert.equal(registered.data.file.p2p, true);
+  assert.equal(registered.data.file.size, 2048);
+
+  const received = await listFiles(beta.token);
+  assert.ok(received.data.files.some((file) => file.id === id && file.p2p));
+
+  const sent = await listFiles(alpha.token);
+  assert.ok(sent.data.history.some((file) => file.id === id));
+
+  const download = await fetch(`${base}/api/files/${encodeURIComponent(id)}/download`, {
+    headers: authHeaders(beta.token),
+  });
+  assert.equal(download.status, 404);
+});

@@ -75,7 +75,7 @@ export function addEventClient(req, res, actor) {
     res.write(': ping\n\n');
   }, 25_000);
 
-  const client = { res, heartbeat, roomId };
+  const client = { res, heartbeat, roomId, deviceId: actor.device.id };
   clients.add(client);
   cancelRoomCloseRotation(roomId);
 
@@ -89,6 +89,15 @@ export function addEventClient(req, res, actor) {
     clients.delete(client);
     if (!hasRoomClient(roomId)) scheduleRoomCloseRotation(roomId);
   });
+}
+
+export function sendToDevice(roomId, deviceId, event, data) {
+  let delivered = false;
+  for (const client of [...clients]) {
+    if (client.roomId !== roomId || client.deviceId !== deviceId) continue;
+    if (writeEvent(client, event, data)) delivered = true;
+  }
+  return delivered;
 }
 
 export function broadcastRefresh(reason = 'change', roomId = null) {

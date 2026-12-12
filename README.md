@@ -28,8 +28,10 @@ Le bouton **Quitter l’espace** supprime l’appareil de l’espace et revient 
 - Espaces isolés : les appareils et les fichiers d’un espace ne sont pas visibles dans un autre.
 - Appairage par code, lien ou QR code.
 - Envoi vers tous les appareils ou vers un appareil précis.
+- Transfert direct WebRTC (P2P) vers un appareil précis quand c’est possible : les octets ne passent pas par le serveur. Repli automatique sur le stockage serveur si la connexion directe échoue.
 - Mise à jour en direct via Server-Sent Events.
-- Fichiers stockés côté serveur puis téléchargés par les destinataires.
+- Fichiers reçus en P2P conservés dans le navigateur (IndexedDB) pour le téléchargement et le partage.
+- Envoi vers tous les appareils via le stockage serveur, puis téléchargement par les destinataires.
 - Téléchargement automatique sur ordinateur ; partage système sur iPhone.
 - Protection contre les chemins `../` et les noms de fichiers dangereux.
 
@@ -45,6 +47,9 @@ Les variables sont lues dans l’environnement du processus :
 | `SENDERZ_PUBLIC_URL` | — | URL publique derrière un tunnel |
 | `SENDERZ_MAX_FILE_SIZE` | `20 Go` | Taille maximale d’un fichier |
 | `SENDERZ_ROOM_CLOSE_ROTATION_DELAY_MS` | `5000` | Délai avant de renouveler le code après le départ du dernier appareil |
+| `SENDERZ_TURN_URL` | — | URL(s) TURN séparées par des virgules, pour le P2P derrière un NAT strict |
+| `SENDERZ_TURN_USERNAME` | — | Identifiant TURN |
+| `SENDERZ_TURN_CREDENTIAL` | — | Mot de passe TURN |
 
 Les fichiers reçus sont stockés dans `SENDERZ_DATA/outbox`.
 
