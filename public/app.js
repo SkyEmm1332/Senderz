@@ -948,20 +948,83 @@ function renderReceived() {
   for (const file of files) {
     const status = savedIds.has(file.id) ? 'Enregistré' : 'Reçu';
     const meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName} · ${status}`;
-    let action = null;
-    if (iosClient && isMediaFile(file)) {
-      action = document.createElement('button');
-      action.type = 'button';
-      action.className = 'download small';
-      action.textContent = 'Dans Photos';
-      action.addEventListener('click', () => saveMediaToPhotos(file, action));
-    } else if (iosClient) {
-      action = document.createElement('button');
-      action.type = 'button';
-      action.className = 'download small';
-      action.textContent = 'Dans Fichiers';
-      action.addEventListener('click', () => saveFileToDevice(file, action));
+    list.append(createFileItem(file, { action: createReceivedAction(file), meta }));
+  }
+  updateSaveAllButton();
+}
+
+function createReceivedAction(file) {
+  if (iosClient && isMediaFile(file)) {
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'download small';
+    action.textContent = 'Dans Photos';
+    action.addEventListener('click', () => saveMediaToPhotos(file, action));
+    return action;
+  }
+  if (iosClient) {
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'download small';
+    action.textContent = 'Dans Fichiers';
+    action.addEventListener('click', () => saveFileToDevice(file, action));
+    return action;
+  }
+  const action = document.createElement('button');
+  action.type = 'button';
+  action.className = 'download small';
+  action.textContent = 'Télécharger';
+  action.addEventListener('click', () => {
+    downloadFile(file).catch(() => showToast('Téléchargement impossible.', 'bad'));
+  });
+  return action;
+}
+
+function latestById(items) {
+  return items.reduce((latest, item) => {
+    if (!latest) return item;
+    return new Date(item.createdAt) > new Date(latest.createdAt) ? item : latest;
+  }, null);
+}
+
+function renderActivity() {
+  const list = $('#historyList');
+  const empty = $('#historyEmpty');
+  const title = $('#activityTitle');
+  const subtitle = $('#activitySubtitle');
+  if (!list || !empty) return;
+
+  const lastReceived = latestById(files);
+  const lastSent = latestById(sentHistory);
+  const receiving =
+    Boolean(lastReceived) &&
+    (!lastSent || new Date(lastReceived.createdAt) >= new Date(lastSent.createdAt));
+  const items = receiving ? files : sentHistory;
+
+  if (title) title.textContent = receiving ? 'Fichiers reçus' : 'Historique des envois';
+  if (subtitle) {
+    subtitle.textContent = receiving
+      ? 'Retrouvez tous les fichiers reçus dans cet espace.'
+      : 'Retrouvez tous les fichiers envoyés depuis cet espace.';
+  }
+  empty.textContent = receiving
+    ? 'Aucun fichier reçu pour le moment.'
+    : 'Aucun fichier envoyé pour le moment.';
+
+  list.innerHTML = '';
+  empty.classList.toggle('hidden', items.length > 0);
+  for (const file of items) {
+    let meta;
+    let action;
+    if (receiving) {
+      const status = savedIds.has(file.id) ? 'Enregistré' : 'Reçu';
+      meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName} · ${status}`;
+      action = createReceivedAction(file);
     } else {
+      const target = file.targetDeviceId
+        ? `vers ${devices.find((device) => device.id === file.targetDeviceId)?.name || 'un appareil'}`
+        : 'vers tous les appareils';
+      meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · ${target}`;
       action = document.createElement('button');
       action.type = 'button';
       action.className = 'download small';
@@ -970,29 +1033,6 @@ function renderReceived() {
         downloadFile(file).catch(() => showToast('Téléchargement impossible.', 'bad'));
       });
     }
-    list.append(createFileItem(file, { action, meta }));
-  }
-  updateSaveAllButton();
-}
-
-function renderHistory() {
-  const list = $('#historyList');
-  const empty = $('#historyEmpty');
-  if (!list || !empty) return;
-  list.innerHTML = '';
-  empty.classList.toggle('hidden', sentHistory.length > 0);
-  for (const file of sentHistory) {
-    const target = file.targetDeviceId
-      ? `vers ${devices.find((device) => device.id === file.targetDeviceId)?.name || 'un appareil'}`
-      : 'vers tous les appareils';
-    const meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · ${target}`;
-    const action = document.createElement('button');
-    action.type = 'button';
-    action.className = 'download small';
-    action.textContent = 'Télécharger';
-    action.addEventListener('click', () => {
-      downloadFile(file).catch(() => showToast('Téléchargement impossible.', 'bad'));
-    });
     list.append(createFileItem(file, { action, meta }));
   }
 }
@@ -1076,7 +1116,7 @@ function renderAll() {
   renderInvite();
   renderTargets();
   renderReceived();
-  renderHistory();
+  renderActivity();
   renderDevices();
   updateReceivedHint();
   updateSendAvailability();
