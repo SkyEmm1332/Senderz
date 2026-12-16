@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
-import { MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
+import { CA_CERT_FILE, HTTPS_PORT, MAX_FILE_SIZE, PORT, PUBLIC_DIR, ensureDirs } from './config.js';
 import { createDevice, getDevice, listDevices, revokeDevice } from './devices.js';
 import { clientIp, requireActor, resolveActor } from './auth.js';
 import { addEventClient, broadcastRefresh, broadcastTransfer, sendToDevice } from './events.js';
@@ -70,7 +70,7 @@ export function createApp() {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      "default-src 'self'; img-src 'self' data: blob:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     );
     if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
     next();
@@ -78,7 +78,17 @@ export function createApp() {
   app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (req, res) => {
-    res.json({ ok: true, name: 'Senderz', version: '1.0.0' });
+    res.json({ ok: true, name: 'Senderz', version: '1.0.0', httpsPort: HTTPS_PORT });
+  });
+
+  app.get('/ca.crt', (req, res, next) => {
+    if (!fs.existsSync(CA_CERT_FILE)) return res.status(404).end();
+    res.setHeader('Content-Type', 'application/x-x509-ca-cert');
+    res.setHeader('Content-Disposition', 'attachment; filename="senderz-ca.crt"');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.sendFile(CA_CERT_FILE, (error) => {
+      if (error) next(error);
+    });
   });
 
   app.get('/api/rtc-config', requireActor, (req, res) => {
@@ -339,13 +349,21 @@ export function createApp() {
     return addEventClient(req, res, actor);
   });
 
-  app.use(express.static(PUBLIC_DIR, { index: 'index.html' }));
+  app.use(
+    express.static(PUBLIC_DIR, {
+      index: 'index.html',
+      setHeaders: (res, filePath) => {
+        if (/\.(?:html|js|css)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+      },
+    }),
+  );
 
   app.use('/api', (req, res) => {
     res.status(404).json({ error: 'Endpoint introuvable' });
   });
 
   app.get('*', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(PUBLIC_DIR, 'index.html'), (error) => {
       if (error) next(error);
     });

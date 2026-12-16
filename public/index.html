@@ -14,9 +14,11 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/styles.css" />
+    <script src="/vendor/jsQR.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
+    <script src="/boot.js"></script>
     <div class="page-blobs" aria-hidden="true">
       <span class="blob blob-tr"></span>
       <span class="blob blob-device"></span>
@@ -59,7 +61,6 @@
           <div class="account">
             <button class="account-btn" id="accountBtn" type="button" aria-expanded="false" aria-controls="accountMenu">
               <span class="account-avatar" aria-hidden="true">
-                <span class="avatar-letter">S</span>
                 <svg class="avatar-device avatar-device--desktop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="3" y="4" width="18" height="12" rx="2" />
                   <path d="M8 20h8M12 16v4" />
@@ -207,6 +208,13 @@
                   </button>
                   <p class="pair-error" id="pairError" aria-live="polite"></p>
                 </form>
+                <button class="ghost scan-trigger hidden" id="scanQrBtn" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
+                    <path d="M4 12h16" />
+                  </svg>
+                  Scanner un QR code
+                </button>
               </div>
             </div>
             <div class="pair-actions">
@@ -224,15 +232,9 @@
           <div class="dashboard" data-view="send">
             <section class="dash-card received-card">
               <div class="dash-head">
-                <span class="dash-head-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 3 10.5 13.5" />
-                    <path d="m21 3-6.5 18-4-7.5L3 9.5 21 3Z" />
-                  </svg>
-                </span>
                 <div class="dash-title">
-                  <h2>Fichiers reçus</h2>
-                  <p>Envoyez et recevez vos fichiers facilement entre appareils.</p>
+                  <h2>Partage de fichiers</h2>
+                  <p>Déposez vos fichiers et choisissez le destinataire.</p>
                 </div>
               </div>
 
@@ -242,7 +244,7 @@
                     <path d="M21 3 10.5 13.5" />
                     <path d="m21 3-6.5 18-4-7.5L3 9.5 21 3Z" />
                   </svg>
-                  Envoyer un fichier
+                  Choisir des fichiers
                   <input id="sendFileInput" type="file" multiple hidden />
                 </label>
                 <button class="send-link-btn" id="createLinkBtn" type="button">
@@ -283,28 +285,17 @@
                 <span class="drop-sub">ou cliquez pour sélectionner</span>
                 <span class="drop-note">Formats pris en charge : tous types de fichiers</span>
               </label>
-
-              <div class="received-block hidden" id="receivedBlock">
-                <div class="received-block-head">
-                  <h3>Fichiers reçus</h3>
-                  <button class="ghost small hidden" id="receivedSaveAll" type="button">
-                    Tout enregistrer
-                  </button>
-                </div>
-                <p class="muted small" id="receivedHint"></p>
-                <ul class="file-list" id="receivedList"></ul>
-                <p class="empty hidden" id="receivedEmpty">
-                  Aucun fichier reçu pour le moment.
-                </p>
-              </div>
             </section>
 
             <section class="dash-card history-card">
               <div class="dash-head">
                 <div class="dash-title">
-                  <h2 id="activityTitle">Historique des envois</h2>
-                  <p class="view-subtitle" id="activitySubtitle">Retrouvez tous les fichiers envoyés depuis cet espace.</p>
+                  <h2>Fichiers</h2>
+                  <p class="view-subtitle">Basculez entre les fichiers reçus et envoyés.</p>
                 </div>
+                <button class="ghost small hidden" id="receivedSaveAll" type="button">
+                  Tout enregistrer
+                </button>
                 <button class="ghost small history-view-all" id="historyViewAll" type="button">
                   Tout voir
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -312,9 +303,29 @@
                   </svg>
                 </button>
               </div>
-              <ul class="file-list" id="historyList"></ul>
-              <p class="empty hidden" id="historyEmpty">
-                Aucun fichier envoyé pour le moment.
+
+              <div class="activity-tabs" role="tablist" aria-label="Filtrer les fichiers">
+                <button class="activity-tab is-active" data-activity="received" type="button" role="tab" aria-selected="true">
+                  Reçus <span id="receivedCount">0</span>
+                </button>
+                <button class="activity-tab" data-activity="sent" type="button" role="tab" aria-selected="false">
+                  Envoyés <span id="sentCount">0</span>
+                </button>
+              </div>
+
+              <p class="muted small" id="activityHint"></p>
+
+              <div class="incoming-transfer hidden" id="incomingTransfer" role="status" aria-live="polite">
+                <div class="progress-head">
+                  <span id="incomingTransferLabel">Réception…</span>
+                  <span id="incomingTransferValue">0 %</span>
+                </div>
+                <progress id="incomingTransferBar" max="100" value="0"></progress>
+              </div>
+
+              <ul class="file-list" id="activityList"></ul>
+              <p class="empty hidden" id="activityEmpty">
+                Aucun fichier reçu pour le moment.
               </p>
             </section>
 
@@ -358,12 +369,51 @@
         </section>
     </div>
 
-    <div class="incoming-transfer hidden" id="incomingTransfer" role="status" aria-live="polite">
-      <div class="progress-head">
-        <span id="incomingTransferLabel">Réception…</span>
-        <span id="incomingTransferValue">0 %</span>
+    <div class="scan-modal hidden" id="scanModal" role="dialog" aria-modal="true" aria-labelledby="scanTitle">
+      <div class="scan-backdrop" id="scanBackdrop"></div>
+      <div class="scan-panel">
+        <div class="scan-head">
+          <div>
+            <h2 id="scanTitle">Scanner le QR code</h2>
+            <p>Visez le code QR affiché sur l’autre appareil.</p>
+          </div>
+          <button class="scan-close" id="scanClose" type="button" aria-label="Fermer le scanner">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </div>
+        <div class="scan-view" id="scanView">
+          <video id="scanVideo" playsinline muted autoplay></video>
+          <div class="scan-frame" aria-hidden="true"></div>
+          <p class="scan-message" id="scanMessage" aria-live="polite">Autorisation de la caméra…</p>
+          <div class="scan-success hidden" id="scanSuccess" role="status" aria-live="polite">
+            <div class="scan-success-badge" aria-hidden="true">
+              <svg viewBox="0 0 52 52" fill="none">
+                <circle class="scan-success-ring" cx="26" cy="26" r="23" pathLength="100"></circle>
+                <path class="scan-success-check" d="M14 27.5l7.5 7.5L38 18.5" pathLength="100"></path>
+              </svg>
+            </div>
+            <p class="scan-success-title">QR code validé</p>
+            <p class="scan-success-text">Connexion à l’espace…</p>
+          </div>
+        </div>
+        <div class="scan-insecure hidden" id="scanInsecure">
+          <p>La caméra en direct exige HTTPS. Ouvre la version sécurisée, puis accepte l’avertissement une fois.</p>
+          <a class="ghost scan-link" id="scanHttpsLink" href="#">
+            Activer la caméra en HTTPS
+          </a>
+          <ol>
+            <li>Touche « Activer la caméra en HTTPS ».</li>
+            <li>Sur l’avertissement : iPhone → Afficher les détails → visiter ce site ; Android → Avancé → Continuer.</li>
+            <li>De retour sur Senderz, touche « Scanner un QR code », autorise la caméra et vise le QR code.</li>
+          </ol>
+        </div>
+        <button class="ghost scan-photo" id="scanPhotoBtn" type="button">
+          Prendre une photo du QR code
+        </button>
+        <input class="scan-file" id="scanFileInput" type="file" accept="image/*" capture="environment" tabindex="-1" />
       </div>
-      <progress id="incomingTransferBar" max="100" value="0"></progress>
     </div>
 
     <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>

@@ -42,6 +42,7 @@ Les variables sont lues dans l’environnement du processus :
 | Variable | Défaut | Rôle |
 | --- | --- | --- |
 | `SENDERZ_PORT` | `4790` ou `PORT` | Port HTTP |
+| `SENDERZ_HTTPS_PORT` | `4791` (`PORT + 1`) | Port HTTPS pour la caméra directe |
 | `SENDERZ_HOST` | `0.0.0.0` | Interface d’écoute |
 | `SENDERZ_DATA` | `./data` | Appareils, codes et fichiers stockés |
 | `SENDERZ_PUBLIC_URL` | — | URL publique derrière un tunnel |
@@ -77,6 +78,18 @@ cloudflared tunnel --url http://localhost:4790
 ```
 
 Renseigne l’URL du tunnel dans le champ **Adresse publique** de l’interface, puis le lien et le QR code sont mis à jour.
+
+## Caméra directe pour scanner un QR code
+
+Le navigateur du téléphone n’autorise la caméra (`getUserMedia`) qu’en HTTPS. Senderz démarre donc automatiquement un serveur HTTPS local sur le port `4791` (`SENDERZ_HTTPS_PORT`) avec un certificat local auto-signé (stocké dans `SENDERZ_DATA/tls`).
+
+Sur le téléphone :
+
+1. Ouvre Senderz en HTTP, touche **Scanner un QR code**, puis **Activer la caméra en HTTPS**.
+2. Accepte l’avertissement de sécurité : iPhone → **Afficher les détails** → **visiter ce site** ; Android → **Avancé** → **Continuer**.
+3. De retour sur Senderz en HTTPS, touche **Scanner un QR code**, autorise la caméra et vise le QR code de l’autre appareil.
+
+Aucun certificat n’est à installer. Si tu veux supprimer l’avertissement du navigateur, tu peux installer optionnellement le certificat local téléchargeable sur `/ca.crt` (Senderz Local CA) et activer sa confiance totale.
 
 ## Tests
 

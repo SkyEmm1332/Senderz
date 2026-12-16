@@ -32,9 +32,12 @@ function isPrivateHostname(hostname) {
 function applyLocalOnlyUi() {
   const field = $('#publicBaseField');
   if (field) field.classList.toggle('hidden', !isPrivateHostname(location.hostname));
+  const scanButton = $('#scanQrBtn');
+  if (scanButton) scanButton.classList.toggle('hidden', !phoneClient);
 }
 
 const iosClient = isIosDevice();
+const phoneClient = isPhoneDevice();
 
 let token = localStorage.getItem(TOKEN_KEY) || '';
 let me = null;
@@ -46,6 +49,14 @@ let invite = null;
 let events = null;
 let toastTimer = null;
 let incomingTransferTimer = null;
+let scanStream = null;
+let scanTimer = null;
+let scanCandidate = '';
+let scanCandidateSeenAt = 0;
+let scanCanvas = null;
+let scanActive = false;
+let scanBusy = false;
+let scanHttpsPort = null;
 let uploading = false;
 let savingFiles = false;
 let persistChain = Promise.resolve();
@@ -57,6 +68,7 @@ let pollTimer = null;
 let leaving = false;
 let switchingSession = false;
 let viewMode = 'pairing';
+let activityMode = 'received';
 let pairingManual = false;
 let bootNotice = sessionStorage.getItem(NOTICE_KEY) || '';
 sessionStorage.removeItem(NOTICE_KEY);
@@ -170,8 +182,11 @@ async function downloadFile(file) {
 }
 
 function updateReceivedHint() {
-  const hint = $('#receivedHint');
+  const hint = $('#activityHint');
   if (!hint) return;
+  const visible = activityMode === 'received';
+  hint.classList.toggle('hidden', !visible);
+  if (!visible) return;
   hint.textContent = iosClient
     ? 'Sur iPhone, appuie sur « Tout enregistrer » ou sur le bouton d’un fichier pour le sauvegarder.'
     : 'Les nouveaux fichiers sont téléchargés automatiquement sur cet appareil.';
@@ -230,7 +245,7 @@ async function persistReceivedFiles() {
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
     }
-    renderReceived();
+    renderActivity();
     if (downloaded) {
       showToast(`${downloaded} fichier(s) téléchargé(s) dans Téléchargements.`);
     }
@@ -411,7 +426,7 @@ async function startNewSpace(notice = '') {
   if (notice) showToast(notice, 'bad');
 }
 
-async function pairDevice({ code, token: inviteToken } = {}) {
+async function pairDevice({ code, token: inviteToken, beforeEnter } = {}) {
   const previousToken = token;
   const hadPreviousSession = Boolean(previousToken && me);
   const data = await api('/api/pair', {
@@ -452,6 +467,7 @@ async function pairDevice({ code, token: inviteToken } = {}) {
   pairingManual = false;
   setStatus('online', 'Connecté');
   try {
+    if (beforeEnter) await beforeEnter(data);
     await enterApp();
     showToast('Appareil connecté à l’espace.');
   } finally {
@@ -466,6 +482,320 @@ async function pairWithLink(inviteToken) {
     setStatus('online', 'Serveur accessible');
     showPairView(error.message);
   }
+}
+
+function parsePairValue(rawValue) {
+  const value = String(rawValue || '').trim();
+  if (!value) return null;
+  if (/^\d{6}$/.test(value)) return { code: value };
+  try {
+    const url = new URL(value, location.href);
+    const pair = url.searchParams.get('pair');
+    if (pair) return { token: pair };
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function setScanMessage(message = '', isError = false) {
+  const node = $('#scanMessage');
+  if (!node) return;
+  node.textContent = message;
+  node.classList.toggle('is-error', Boolean(message) && isError);
+  node.classList.toggle('hidden', !message);
+}
+
+function stopScanStream() {
+  scanActive = false;
+  scanCandidate = '';
+  scanCandidateSeenAt = 0;
+  if (scanTimer) clearTimeout(scanTimer);
+  scanTimer = null;
+  if (scanStream) {
+    for (const track of scanStream.getTracks()) track.stop();
+    scanStream = null;
+  }
+  const video = $('#scanVideo');
+  if (video) {
+    video.pause();
+    video.srcObject = null;
+  }
+}
+
+function resetScanValidation() {
+  $('#scanView')?.classList.remove('is-validated');
+  $('#scanSuccess')?.classList.add('hidden');
+}
+
+async function playScanValidation() {
+  const modal = $('#scanModal');
+  const view = $('#scanView');
+  const success = $('#scanSuccess');
+  if (!modal || modal.classList.contains('hidden') || !view || !success) return;
+  $('#scanInsecure')?.classList.add('hidden');
+  view.classList.remove('hidden');
+  setScanMessage('');
+  view.classList.add('is-validated');
+  success.classList.remove('hidden');
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+}
+
+function closeQrScanner() {
+  stopScanStream();
+  resetScanValidation();
+  $('#scanModal')?.classList.add('hidden');
+  document.body.classList.remove('scan-open');
+  setScanMessage('');
+}
+
+async function detectQr(source) {
+  if (!('BarcodeDetector' in window)) return null;
+  try {
+    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    const codes = await detector.detect(source);
+    return codes?.[0]?.rawValue || null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeCanvasQr(canvas) {
+  if (!window.jsQR) return null;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  return window.jsQR(image.data, image.width, image.height)?.data || null;
+}
+
+function captureVideoFrame(video, maxSide = 720) {
+  if (!video.videoWidth || !video.videoHeight) return null;
+  if (!scanCanvas) scanCanvas = document.createElement('canvas');
+  const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
+  scanCanvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+  scanCanvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+  const context = scanCanvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return null;
+  context.drawImage(video, 0, 0, scanCanvas.width, scanCanvas.height);
+  return scanCanvas;
+}
+
+async function scanTick() {
+  if (!scanActive) return;
+  const video = $('#scanVideo');
+  if (!video) {
+    stopScanStream();
+    return;
+  }
+  let value = null;
+  if (video.readyState >= 2 && video.videoWidth) {
+    value = await detectQr(video);
+    if (!value && window.jsQR) {
+      const canvas = captureVideoFrame(video);
+      if (canvas) value = decodeCanvasQr(canvas);
+    }
+  }
+  if (!scanActive) return;
+  if (value) {
+    const parsed = parsePairValue(value);
+    if (parsed) {
+      const key = parsed.token || parsed.code;
+      const now = Date.now();
+      if (scanCandidate === key && now - scanCandidateSeenAt >= 120) {
+        stopScanStream();
+        await handleScanResult(value);
+        return;
+      }
+      scanCandidate = key;
+      scanCandidateSeenAt = now;
+      setScanMessage('QR code détecté. Vérification…');
+    } else {
+      scanCandidate = '';
+      setScanMessage('QR code non reconnu. Visez le QR code Senderz.', true);
+    }
+  } else {
+    scanCandidate = '';
+  }
+  scanTimer = setTimeout(() => {
+    scanTick().catch(() => {});
+  }, 140);
+}
+
+async function refreshScanLinks() {
+  const httpsLink = $('#scanHttpsLink');
+  if (!httpsLink) return;
+  const applyHttpsLink = () => {
+    const port = scanHttpsPort || 4791;
+    const host = location.hostname || 'localhost';
+    const suffix = port === 443 ? '' : `:${port}`;
+    httpsLink.href = `https://${host}${suffix}${location.pathname}${location.search}`;
+  };
+  applyHttpsLink();
+  if (scanHttpsPort) return;
+  try {
+    const response = await fetch('/api/health');
+    if (!response.ok) return;
+    const info = await response.json();
+    if (Number.isInteger(info.httpsPort) && info.httpsPort > 0) {
+      scanHttpsPort = info.httpsPort;
+      applyHttpsLink();
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+async function startQrScanner() {
+  const modal = $('#scanModal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  document.body.classList.add('scan-open');
+  resetScanValidation();
+  setScanMessage('');
+  const view = $('#scanView');
+  const insecure = $('#scanInsecure');
+  if (!window.isSecureContext) {
+    view?.classList.add('hidden');
+    insecure?.classList.remove('hidden');
+    refreshScanLinks().catch(() => {});
+    return;
+  }
+  view?.classList.remove('hidden');
+  insecure?.classList.add('hidden');
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setScanMessage('Caméra en direct indisponible ici. Prends une photo du QR code.', true);
+    return;
+  }
+  if (!('BarcodeDetector' in window) && !window.jsQR) {
+    setScanMessage('Lecture du QR code indisponible ici. Prends une photo.', true);
+    return;
+  }
+  setScanMessage('Autorisation de la caméra…');
+  try {
+    stopScanStream();
+    scanStream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+    if (modal.classList.contains('hidden')) {
+      stopScanStream();
+      return;
+    }
+    const video = $('#scanVideo');
+    video.srcObject = scanStream;
+    video.setAttribute('playsinline', '');
+    await video.play();
+    setScanMessage('');
+    scanActive = true;
+    scanTick().catch(() => {});
+  } catch {
+    stopScanStream();
+    setScanMessage(
+      window.isSecureContext
+        ? 'Accès à la caméra impossible. Prends une photo du QR code.'
+        : 'La caméra nécessite HTTPS. Prends une photo du QR code.',
+      true,
+    );
+  }
+}
+
+function loadPhotoImage(file) {
+  const url = URL.createObjectURL(file);
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve({ image, url });
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Image illisible'));
+    };
+    image.src = url;
+  });
+}
+
+async function decodeQrImage(image) {
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  if (!width || !height) return null;
+  const longest = Math.max(width, height);
+  let previous = 0;
+  for (const limit of [1600, 0]) {
+    const target = limit ? Math.min(limit, longest) : longest;
+    if (target === previous) continue;
+    previous = target;
+    const scale = target / longest;
+    if (!scanCanvas) scanCanvas = document.createElement('canvas');
+    scanCanvas.width = Math.max(1, Math.round(width * scale));
+    scanCanvas.height = Math.max(1, Math.round(height * scale));
+    const context = scanCanvas.getContext('2d', { willReadFrequently: true });
+    if (!context) return null;
+    context.drawImage(image, 0, 0, scanCanvas.width, scanCanvas.height);
+    let value = await detectQr(scanCanvas);
+    if (!value) value = decodeCanvasQr(scanCanvas);
+    if (value) return value;
+    if (target === longest) break;
+  }
+  return null;
+}
+
+async function decodeQrFromFile(file) {
+  if (!file) return;
+  stopScanStream();
+  setScanMessage('Analyse de la photo…');
+  let loaded = null;
+  try {
+    loaded = await loadPhotoImage(file);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    const value = await decodeQrImage(loaded.image);
+    if (!value) {
+      setScanMessage('QR code illisible. Rapproche-toi, évite les reflets et réessaie.', true);
+      return;
+    }
+    if (!parsePairValue(value)) {
+      setScanMessage('QR code non reconnu. Réessaie.', true);
+      return;
+    }
+    await handleScanResult(value);
+  } catch {
+    setScanMessage('Impossible de lire cette image.', true);
+  } finally {
+    if (loaded) URL.revokeObjectURL(loaded.url);
+  }
+}
+
+async function handleScanResult(rawValue) {
+  const parsed = parsePairValue(rawValue);
+  if (!parsed) return false;
+  if (scanBusy) return true;
+  scanBusy = true;
+  stopScanStream();
+  if (me && invite && !parsed.token && parsed.code === invite.code) {
+    closeQrScanner();
+    showPairView('Ce code est déjà le tien.');
+    showToast('Ce code est déjà le tien.', 'bad');
+    scanBusy = false;
+    return true;
+  }
+  setScanMessage('QR code lu. Vérification auprès du serveur…');
+  const validateThenClose = async () => {
+    await playScanValidation();
+    closeQrScanner();
+  };
+  try {
+    if (parsed.token) {
+      await pairDevice({ token: parsed.token, beforeEnter: validateThenClose });
+    } else {
+      await pairDevice({ code: parsed.code, beforeEnter: validateThenClose });
+    }
+    stripUrlParams(['pair']);
+  } catch (error) {
+    closeQrScanner();
+    const message = error.message || 'Appairage impossible.';
+    showPairView(message);
+    showToast(message, 'bad');
+  } finally {
+    scanBusy = false;
+  }
+  return true;
 }
 
 async function leaveSpace() {
@@ -791,7 +1121,7 @@ function fileDownloadUrl(file) {
 function updateSaveAllButton() {
   const button = $('#receivedSaveAll');
   if (!button) return;
-  const pending = files.some((file) => !savedIds.has(file.id));
+  const pending = activityMode === 'received' && files.some((file) => !savedIds.has(file.id));
   button.classList.toggle('hidden', !iosClient || !pending);
 }
 
@@ -817,7 +1147,7 @@ async function saveAllFiles(button) {
     await navigator.share({ files: shareFiles, title: 'Fichiers reçus' });
     for (const file of pending) savedIds.add(file.id);
     rememberSavedIds();
-    renderReceived();
+    renderActivity();
     showToast(`${pending.length} fichier(s) prêt(s) à enregistrer.`);
   } catch (error) {
     if (error.name !== 'AbortError') {
@@ -841,7 +1171,7 @@ async function saveMediaToPhotos(file, button) {
       await navigator.share({ files: [shareFile], title: file.name });
       savedIds.add(file.id);
       rememberSavedIds();
-      renderReceived();
+      renderActivity();
       showToast('Choisis « Enregistrer dans Photos » dans le menu.');
     } else {
       triggerDownload(shareFile, file.name);
@@ -873,7 +1203,7 @@ async function saveFileToDevice(file, button) {
       await navigator.share({ files: [shareFile], title: file.name });
       savedIds.add(file.id);
       rememberSavedIds();
-      renderReceived();
+      renderActivity();
       showToast('Choisis « Enregistrer dans Fichiers » dans le menu.');
     } else {
       triggerDownload(shareFile, file.name);
@@ -938,19 +1268,9 @@ function createFileItem(file, { action, meta }) {
   return item;
 }
 
-function renderReceived() {
-  const list = $('#receivedList');
-  const empty = $('#receivedEmpty');
-  const block = $('#receivedBlock');
-  list.innerHTML = '';
-  empty.classList.toggle('hidden', files.length > 0 || hasActiveIncomingTransfer());
-  block?.classList.toggle('hidden', files.length === 0);
-  for (const file of files) {
-    const status = savedIds.has(file.id) ? 'Enregistré' : 'Reçu';
-    const meta = `${formatSize(file.size)} · ${formatDate(file.createdAt)} · de ${file.ownerName} · ${status}`;
-    list.append(createFileItem(file, { action: createReceivedAction(file), meta }));
-  }
-  updateSaveAllButton();
+function setActivityMode(mode) {
+  activityMode = mode === 'sent' ? 'sent' : 'received';
+  renderActivity();
 }
 
 function createReceivedAction(file) {
@@ -980,39 +1300,33 @@ function createReceivedAction(file) {
   return action;
 }
 
-function latestById(items) {
-  return items.reduce((latest, item) => {
-    if (!latest) return item;
-    return new Date(item.createdAt) > new Date(latest.createdAt) ? item : latest;
-  }, null);
-}
-
 function renderActivity() {
-  const list = $('#historyList');
-  const empty = $('#historyEmpty');
-  const title = $('#activityTitle');
-  const subtitle = $('#activitySubtitle');
+  const list = $('#activityList');
+  const empty = $('#activityEmpty');
   if (!list || !empty) return;
 
-  const lastReceived = latestById(files);
-  const lastSent = latestById(sentHistory);
-  const receiving =
-    Boolean(lastReceived) &&
-    (!lastSent || new Date(lastReceived.createdAt) >= new Date(lastSent.createdAt));
+  const receiving = activityMode !== 'sent';
   const items = receiving ? files : sentHistory;
 
-  if (title) title.textContent = receiving ? 'Fichiers reçus' : 'Historique des envois';
-  if (subtitle) {
-    subtitle.textContent = receiving
-      ? 'Retrouvez tous les fichiers reçus dans cet espace.'
-      : 'Retrouvez tous les fichiers envoyés depuis cet espace.';
-  }
+  document.querySelectorAll('.activity-tab').forEach((tab) => {
+    const active = tab.dataset.activity === activityMode;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', String(active));
+  });
+
+  const receivedCount = $('#receivedCount');
+  const sentCount = $('#sentCount');
+  if (receivedCount) receivedCount.textContent = String(files.length);
+  if (sentCount) sentCount.textContent = String(sentHistory.length);
+
   empty.textContent = receiving
     ? 'Aucun fichier reçu pour le moment.'
     : 'Aucun fichier envoyé pour le moment.';
 
   list.innerHTML = '';
-  empty.classList.toggle('hidden', items.length > 0);
+  const showIncoming = receiving && hasActiveIncomingTransfer();
+  empty.classList.toggle('hidden', items.length > 0 || showIncoming);
+
   for (const file of items) {
     let meta;
     let action;
@@ -1035,6 +1349,9 @@ function renderActivity() {
     }
     list.append(createFileItem(file, { action, meta }));
   }
+
+  updateReceivedHint();
+  updateSaveAllButton();
 }
 
 const DEVICE_ICONS = {
@@ -1115,7 +1432,7 @@ function renderDevices() {
 function renderAll() {
   renderInvite();
   renderTargets();
-  renderReceived();
+  renderActivity();
   renderActivity();
   renderDevices();
   updateReceivedHint();
@@ -1154,21 +1471,46 @@ function hasActiveIncomingTransfer() {
   return Boolean(box && !box.classList.contains('hidden'));
 }
 
-function mountIncomingTransfer() {
-  const box = $('#incomingTransfer');
-  const list = $('#receivedList');
-  if (!box || !list) return null;
-  const card = list.closest('.card');
-  if (card && box.parentElement !== card) card.insertBefore(box, list);
-  return box;
-}
-
 function hideIncomingTransfer(delay = 0) {
   clearTimeout(incomingTransferTimer);
   incomingTransferTimer = setTimeout(() => {
     $('#incomingTransfer').classList.add('hidden');
-    renderReceived();
+    renderActivity();
   }, delay);
+}
+
+function showIncomingProgress({ name = 'fichier', percent = null, status = 'uploading' } = {}) {
+  if (activityMode !== 'received') {
+    activityMode = 'received';
+    renderActivity();
+  }
+  const box = $('#incomingTransfer');
+  if (!box) return;
+  const label = $('#incomingTransferLabel');
+  const value = $('#incomingTransferValue');
+  const bar = $('#incomingTransferBar');
+  const empty = $('#activityEmpty');
+
+  box.dataset.state = status === 'error' ? 'error' : status === 'done' ? 'done' : 'active';
+  box.classList.remove('hidden');
+  if (empty) empty.classList.add('hidden');
+
+  if (status === 'error') {
+    label.textContent = `Réception interrompue · ${name}`;
+    value.textContent = 'Échec';
+  } else if (status === 'done') {
+    label.textContent = `Réception terminée · ${name}`;
+    value.textContent = '100 %';
+  } else {
+    label.textContent = `Réception · ${name}`;
+    value.textContent = percent === null ? '…' : `${Math.round(percent)} %`;
+  }
+
+  if (percent === null) bar.removeAttribute('value');
+  else bar.value = percent;
+
+  if (status === 'done') hideIncomingTransfer(1400);
+  if (status === 'error') hideIncomingTransfer(4000);
 }
 
 function renderIncomingTransfer(data) {
@@ -1190,34 +1532,9 @@ function renderIncomingTransfer(data) {
   }
   if (data.status === 'error' && data.id) liveDownloadIds.delete(data.id);
   clearTimeout(incomingTransferTimer);
-  const box = mountIncomingTransfer();
-  if (!box) return;
-  const label = $('#incomingTransferLabel');
-  const value = $('#incomingTransferValue');
-  const bar = $('#incomingTransferBar');
-  const empty = $('#receivedEmpty');
   const percent = Number.isFinite(data.percent) ? Math.max(0, Math.min(100, data.percent)) : null;
-
-  box.dataset.state = data.status === 'error' ? 'error' : data.status === 'done' ? 'done' : 'active';
-  box.classList.remove('hidden');
-  if (empty) empty.classList.add('hidden');
-
-  if (data.status === 'error') {
-    label.textContent = `Réception interrompue · ${data.name || 'fichier'}`;
-    value.textContent = 'Échec';
-  } else if (data.status === 'done') {
-    label.textContent = `Réception terminée · ${data.name || 'fichier'}`;
-    value.textContent = '100 %';
-  } else {
-    label.textContent = `Réception · ${data.name || 'fichier'}`;
-    value.textContent = percent === null ? '…' : `${Math.round(percent)} %`;
-  }
-
-  if (percent === null) bar.removeAttribute('value');
-  else bar.value = percent;
-
-  if (data.status === 'done') hideIncomingTransfer(1400);
-  if (data.status === 'error') hideIncomingTransfer(4000);
+  const status = data.status === 'error' ? 'error' : data.status === 'done' ? 'done' : 'uploading';
+  showIncomingProgress({ name: data.name || 'fichier', percent, status });
 }
 
 function isOutgoingTransfer(data) {
@@ -1526,7 +1843,7 @@ async function handlePeerMessage(entry, data) {
         chunks: [],
         received: 0,
       };
-      showUploadProgress(`Réception · ${entry.receiving.name}`, 0);
+      showIncomingProgress({ name: entry.receiving.name, percent: 0 });
     } else if (message.type === 'file-end') {
       await finishIncomingPeerFile(entry);
     } else if (message.type === 'file-received') {
@@ -1541,10 +1858,10 @@ async function handlePeerMessage(entry, data) {
   incoming.chunks.push(buffer);
   incoming.received += buffer.byteLength;
   if (incoming.size > 0) {
-    showUploadProgress(
-      `Réception · ${incoming.name}`,
-      Math.min(100, (incoming.received / incoming.size) * 100),
-    );
+    showIncomingProgress({
+      name: incoming.name,
+      percent: Math.min(100, (incoming.received / incoming.size) * 100),
+    });
   }
 }
 
@@ -1560,8 +1877,7 @@ async function finishIncomingPeerFile(entry) {
   } catch {
     // ignore
   }
-  showUploadProgress(`Reçu · ${incoming.name}`, 100);
-  hideUploadProgress();
+  showIncomingProgress({ name: incoming.name, percent: 100, status: 'done' });
   showToast(`Fichier reçu en direct · ${incoming.name}`);
   refreshRealtime().catch(() => {});
 }
@@ -1807,6 +2123,7 @@ function bindUi() {
     if (event.key === 'Escape') {
       setAddDeviceMenu(false);
       setAccountMenu(false);
+      if (!$('#scanModal')?.classList.contains('hidden')) closeQrScanner();
     }
   });
 
@@ -1825,6 +2142,10 @@ function bindUi() {
       setActiveTab(tab.dataset.tab);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
+  });
+
+  document.querySelectorAll('.activity-tab').forEach((tab) => {
+    tab.addEventListener('click', () => setActivityMode(tab.dataset.activity));
   });
 
   $('#historyViewAll')?.addEventListener('click', () => {
@@ -1882,11 +2203,25 @@ function bindUi() {
 
   $('#receivedSaveAll').addEventListener('click', () => saveAllFiles($('#receivedSaveAll')));
 
+  $('#scanQrBtn')?.addEventListener('click', () => {
+    startQrScanner().catch(() => {});
+  });
+  $('#scanClose')?.addEventListener('click', closeQrScanner);
+  $('#scanBackdrop')?.addEventListener('click', closeQrScanner);
+  $('#scanPhotoBtn')?.addEventListener('click', () => $('#scanFileInput').click());
+  $('#scanFileInput')?.addEventListener('change', (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) decodeQrFromFile(file).catch(() => {});
+  });
+
   bindDropzone('sendDrop', 'sendFileInput');
 }
 
 applyLocalOnlyUi();
 $('#codeInput').value = '';
 bindUi();
+refreshScanLinks().catch(() => {});
 startRealtimeFallback();
 init();

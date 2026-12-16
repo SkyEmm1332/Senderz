@@ -16,10 +16,20 @@ function positiveInt(value, fallback) {
 }
 
 export const PORT = positiveInt(process.env.SENDERZ_PORT || process.env.PORT, 4790);
+export const HTTPS_PORT = positiveInt(
+  process.env.SENDERZ_HTTPS_PORT,
+  PORT >= 65535 ? PORT - 1 : PORT + 1,
+);
 export const HOST = process.env.SENDERZ_HOST || '0.0.0.0';
 export const DATA_DIR = resolvePath(process.env.SENDERZ_DATA, path.join(ROOT_DIR, 'data'));
 export const OUTBOX_DIR = path.join(DATA_DIR, 'outbox');
 export const TEMP_DIR = path.join(DATA_DIR, 'tmp');
+export const TLS_DIR = path.join(DATA_DIR, 'tls');
+export const CA_KEY_FILE = path.join(TLS_DIR, 'ca-key.pem');
+export const CA_CERT_FILE = path.join(TLS_DIR, 'ca-cert.pem');
+export const SERVER_KEY_FILE = path.join(TLS_DIR, 'server-key.pem');
+export const SERVER_CERT_FILE = path.join(TLS_DIR, 'server-cert.pem');
+export const SERVER_META_FILE = path.join(TLS_DIR, 'server-meta.json');
 export const DEVICES_FILE = path.join(DATA_DIR, 'devices.json');
 export const FILES_FILE = path.join(DATA_DIR, 'files.json');
 export const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
