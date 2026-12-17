@@ -2149,6 +2149,16 @@ body.pairing-page .topbar-actions {
   display: none;
 }
 
+body.app-page #pairView {
+  display: none !important;
+}
+
+body.app-page:not(.app-ready) .app-nav,
+body.app-page:not(.app-ready) .topbar-actions {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 @media (min-width: 901px) {
   body.app-page {
     height: auto;
@@ -3842,6 +3852,10 @@ body.pairing-page .account-btn > svg {
 }
 
 body.pairing-page .account-menu {
+  display: none !important;
+}
+
+body.pairing-page .topbar {
   display: none !important;
 }
 

@@ -9,10 +9,7 @@ import { clientIp, requireActor, resolveActor } from './auth.js';
 import { addEventClient, broadcastRefresh, broadcastTransfer, sendToDevice } from './events.js';
 import {
   canAccessFile,
-  canAccessPending,
-  createLiveReadStream,
   getFile,
-  getPendingUpload,
   listFiles,
   listSentFiles,
   registerPeerFile,
@@ -224,15 +221,6 @@ export function createApp() {
       size: contentLength || null,
       percent: contentLength ? 0 : null,
     };
-    let lastProgressAt = 0;
-    const sendProgress = (loaded, force = false) => {
-      const now = Date.now();
-      if (!force && now - lastProgressAt < 100) return;
-      lastProgressAt = now;
-      const percent = contentLength ? Math.min(100, Math.round((loaded / contentLength) * 1000) / 10) : null;
-      broadcastTransfer(roomId, { ...transfer, loaded, percent });
-    };
-
     try {
       const file = await saveUpload({
         id: transfer.id,
@@ -242,11 +230,6 @@ export function createApp() {
         targetDeviceId,
         roomId,
         expectedSize: contentLength,
-        onProgress: sendProgress,
-        onStart: (pending) => {
-          transfer.fileId = pending.id;
-          sendProgress(0, true);
-        },
       });
       broadcastTransfer(roomId, {
         ...transfer,
@@ -259,11 +242,10 @@ export function createApp() {
       broadcastRefresh('files', roomId);
       return res.status(201).json({ file });
     } catch (error) {
-      broadcastTransfer(roomId, {
-        ...transfer,
-        status: 'error',
-        message: error.message || 'Réception interrompue',
-      });
+      if (req.aborted || error.code === 'ERR_STREAM_PREMATURE_CLOSE' || error.code === 'ECONNRESET') {
+        error.status = 400;
+        error.message = 'Import interrompu';
+      }
       return next(error);
     }
   });
@@ -318,22 +300,6 @@ export function createApp() {
   });
 
   app.get('/api/files/:id/download', requireActor, (req, res, next) => {
-    const pending = getPendingUpload(req.params.id);
-    if (pending) {
-      if (!canAccessPending(pending, req.actor)) {
-        return res.status(404).json({ error: 'Fichier introuvable' });
-      }
-      res.attachment(pending.filename);
-      if (pending.expectedSize) res.setHeader('Content-Length', String(pending.expectedSize));
-      const stream = createLiveReadStream(pending);
-      res.on('close', () => stream.destroy());
-      stream.on('error', (error) => {
-        if (!res.headersSent) next(error);
-        else res.destroy(error);
-      });
-      return stream.pipe(res);
-    }
-
     const file = getFile(req.params.id);
     if (!file || file.p2p || !canAccessFile(file, req.actor) || !fs.existsSync(file.storedPath)) {
       return res.status(404).json({ error: 'Fichier introuvable' });

@@ -269,71 +269,74 @@ test('un destinataire tardif reçoit l’état récent', async () => {
   assert.equal(transfer.percent, 100);
 });
 
-test('le téléchargement commence avant la fin de l’envoi', async () => {
-  const alpha = await register('Alpha direct');
+async function waitForNoPartFiles(timeout = 3000) {
+  const deadline = Date.now() + timeout;
+  let leftovers = [];
+  while (Date.now() < deadline) {
+    leftovers = (await readdir(OUTBOX_DIR)).filter((name) => name.endsWith('.part'));
+    if (!leftovers.length) return leftovers;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  return leftovers;
+}
+
+test('le fichier reste disponible après la déconnexion de l’envoyeur', async () => {
+  const alpha = await register('Alpha import');
   const alphaInvite = await invite(alpha.token);
-  const beta = await pairDevice(alphaInvite.data.code, 'Beta direct');
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta import');
+  const content = 'contenu persistant après import';
 
-  const events = openEvents(beta.token);
-  const reader = await events.ready;
-  const size = 1024 * 1024;
-  const chunk = 32 * 1024;
-  let uploadFinished = false;
+  const sent = await upload(alpha.token, 'persistant.txt', content, beta.device.id);
+  assert.equal(sent.response.status, 201);
 
-  const uploadPromise = new Promise((resolve, reject) => {
-    const req = httpRequest(
-      `${base}/api/files?name=direct.bin`,
-      {
-        method: 'POST',
-        headers: authHeaders(alpha.token, {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(size),
-        }),
-      },
-      (response) => {
-        response.resume();
-        response.on('end', () => {
-          uploadFinished = true;
-          resolve(response.statusCode);
-        });
-      },
-    );
-    req.on('error', reject);
-    let sent = 0;
-    const timer = setInterval(() => {
-      if (sent >= size) {
-        clearInterval(timer);
-        req.end();
-        return;
-      }
-      req.write(Buffer.alloc(Math.min(chunk, size - sent), 3));
-      sent += chunk;
-    }, 20);
+  const leave = await fetch(`${base}/api/session`, {
+    method: 'DELETE',
+    headers: authHeaders(alpha.token),
   });
+  assert.equal(leave.status, 204);
 
-  const transfer = await nextTransfer(reader, (entry) => Boolean(entry.fileId));
-  assert.ok(transfer.fileId, 'identifiant du transfert attendu');
-  assert.equal(uploadFinished, false);
+  const senderAfter = await json('/api/session', { headers: authHeaders(alpha.token) });
+  assert.equal(senderAfter.response.status, 401);
+
+  const filesAfter = await listFiles(beta.token);
+  assert.equal(filesAfter.data.files.length, 1);
+  assert.equal(filesAfter.data.files[0].name, 'persistant.txt');
 
   const download = await fetch(
-    `${base}/api/files/${encodeURIComponent(transfer.fileId)}/download?token=${encodeURIComponent(beta.token)}`,
+    `${base}/api/files/${encodeURIComponent(sent.data.file.id)}/download?token=${encodeURIComponent(beta.token)}`,
   );
   assert.equal(download.status, 200);
-  assert.equal(Number(download.headers.get('content-length')), size);
-  const downloadReader = download.body.getReader();
-  const first = await downloadReader.read();
-  assert.ok(first.value?.length > 0);
-  assert.equal(uploadFinished, false, 'les premiers octets arrivent avant la fin de l’envoi');
+  assert.equal(await download.text(), content);
+});
 
-  let received = first.value.length;
-  while (true) {
-    const { value, done } = await downloadReader.read();
-    if (done) break;
-    received += value.length;
-  }
-  assert.equal(received, size);
-  assert.equal(await uploadPromise, 201);
-  events.controller.abort();
+test('un import interrompu ne laisse aucun fichier partiel', async () => {
+  const alpha = await register('Alpha interrompu');
+  const alphaInvite = await invite(alpha.token);
+  const beta = await pairDevice(alphaInvite.data.code, 'Beta interrompu');
+  const before = await readdir(OUTBOX_DIR);
+  const size = 1024 * 1024;
+
+  const req = httpRequest(
+    `${base}/api/files?name=interrompu.bin&target=${encodeURIComponent(beta.device.id)}`,
+    {
+      method: 'POST',
+      headers: authHeaders(alpha.token, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(size),
+      }),
+    },
+  );
+  req.on('error', () => {});
+  req.write(Buffer.alloc(64 * 1024, 7));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  req.destroy();
+
+  const leftovers = await waitForNoPartFiles();
+  assert.deepEqual(leftovers, []);
+  const files = await listFiles(beta.token);
+  assert.equal(files.data.files.length, 0);
+  const after = await readdir(OUTBOX_DIR);
+  assert.equal(after.length, before.length);
 });
 
 test('les noms dangereux restent dans le dossier de stockage', async () => {

@@ -61,7 +61,6 @@ let uploading = false;
 let savingFiles = false;
 let persistChain = Promise.resolve();
 let savedIds = loadSavedIds();
-let liveDownloadIds = new Set();
 let announcedFileIds = new Set();
 let filesInitialized = false;
 let pollTimer = null;
@@ -228,9 +227,7 @@ async function fetchShareFile(file) {
 async function persistReceivedFiles() {
   if (iosClient || savingFiles) return;
 
-  const pending = files.filter(
-    (file) => !savedIds.has(file.id) && !liveDownloadIds.has(file.id),
-  );
+  const pending = files.filter((file) => !savedIds.has(file.id));
   if (!pending.length) return;
 
   savingFiles = true;
@@ -364,7 +361,7 @@ function setPairError(message = '') {
 
 function showPairView(message = '') {
   document.body.classList.add('pairing-page');
-  document.body.classList.remove('app-page');
+  document.body.classList.remove('app-page', 'app-ready');
   $('#appView').classList.add('hidden');
   $('#pairView').classList.remove('hidden');
   $('#addDeviceBtn')?.classList.add('hidden');
@@ -379,7 +376,7 @@ function showPairView(message = '') {
 
 function showAppView() {
   document.body.classList.remove('pairing-page');
-  document.body.classList.add('app-page');
+  document.body.classList.add('app-page', 'app-ready');
   $('#pairView').classList.add('hidden');
   $('#appView').classList.remove('hidden');
   $('#addDeviceBtn')?.classList.remove('hidden');
@@ -404,6 +401,7 @@ async function enterApp() {
 }
 
 async function startNewSpace(notice = '') {
+  showPairView();
   const data = await api('/api/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -419,7 +417,6 @@ async function startNewSpace(notice = '') {
   invite = null;
   filesInitialized = false;
   announcedFileIds.clear();
-  liveDownloadIds.clear();
   viewMode = 'pairing';
   pairingManual = false;
   await enterApp();
@@ -462,7 +459,6 @@ async function pairDevice({ code, token: inviteToken, beforeEnter } = {}) {
   invite = null;
   filesInitialized = false;
   announcedFileIds.clear();
-  liveDownloadIds.clear();
   viewMode = 'pairing';
   pairingManual = false;
   setStatus('online', 'Connecté');
@@ -819,7 +815,6 @@ async function leaveSpace() {
   invite = null;
   filesInitialized = false;
   announcedFileIds.clear();
-  liveDownloadIds.clear();
   localStorage.removeItem(TOKEN_KEY);
   leaving = false;
   viewMode = 'pairing';
@@ -848,7 +843,6 @@ async function resetSession(message = '') {
   invite = null;
   filesInitialized = false;
   announcedFileIds.clear();
-  liveDownloadIds.clear();
   localStorage.removeItem(TOKEN_KEY);
   viewMode = 'pairing';
   pairingManual = false;
@@ -1515,26 +1509,15 @@ function showIncomingProgress({ name = 'fichier', percent = null, status = 'uplo
 
 function renderIncomingTransfer(data) {
   if (!canReceiveTransfer(data)) return;
+  if (data.status === 'uploading') return;
   if (data.fileId) announcedFileIds.add(data.fileId);
-  const shouldStream =
-    !iosClient &&
-    data.status === 'uploading' &&
-    data.id &&
-    !liveDownloadIds.has(data.id);
-  if (shouldStream) {
-    liveDownloadIds.add(data.id);
-    triggerFileDownload({ id: data.id, name: data.name });
-  }
-  if (data.status === 'done' && data.fileId && liveDownloadIds.has(data.fileId)) {
-    savedIds.add(data.fileId);
-    rememberSavedIds();
-    liveDownloadIds.delete(data.fileId);
-  }
-  if (data.status === 'error' && data.id) liveDownloadIds.delete(data.id);
   clearTimeout(incomingTransferTimer);
-  const percent = Number.isFinite(data.percent) ? Math.max(0, Math.min(100, data.percent)) : null;
-  const status = data.status === 'error' ? 'error' : data.status === 'done' ? 'done' : 'uploading';
-  showIncomingProgress({ name: data.name || 'fichier', percent, status });
+  const status = data.status === 'error' ? 'error' : 'done';
+  showIncomingProgress({
+    name: data.name || 'fichier',
+    percent: status === 'done' ? 100 : null,
+    status,
+  });
 }
 
 function isOutgoingTransfer(data) {
@@ -1975,39 +1958,17 @@ async function sendFiles(fileList, { target }) {
   }
   uploading = true;
   const totalBytes = selected.reduce((sum, file) => sum + (file.size || 0), 0);
-  const directTarget = target && target !== 'all' && p2pSupported() ? target : '';
   let completedBytes = 0;
   try {
     for (let index = 0; index < selected.length; index += 1) {
       const file = selected[index];
-      const label = `Envoi ${index + 1}/${selected.length} · ${file.name}`;
+      const label = `Import ${index + 1}/${selected.length} · ${file.name}`;
       showUploadProgress(label, totalBytes ? (completedBytes / totalBytes) * 100 : 0);
       const report = (loaded) => {
         const percent = totalBytes ? ((completedBytes + loaded) / totalBytes) * 100 : 0;
         showUploadProgress(label, percent);
       };
-      let sentDirectly = false;
-      if (directTarget && file.size <= P2P_MAX_FILE_SIZE) {
-        try {
-          showUploadProgress(`${label} · direct`, totalBytes ? (completedBytes / totalBytes) * 100 : 0);
-          const transferId = await sendFileOverPeer(file, directTarget, report);
-          sentDirectly = true;
-          try {
-            await registerPeerTransfer({
-              id: transferId,
-              name: file.name,
-              size: file.size,
-              targetDeviceId: directTarget,
-            });
-          } catch (error) {
-            console.warn('Historique direct non synchronisé', error);
-          }
-        } catch (error) {
-          console.warn('Envoi direct impossible, repli serveur', error);
-          showUploadProgress(label, totalBytes ? (completedBytes / totalBytes) * 100 : 0);
-        }
-      }
-      if (!sentDirectly) await uploadOne(file, target, report);
+      await uploadOne(file, target, report);
       completedBytes += file.size || 0;
     }
     showToast(`${selected.length} fichier(s) envoyé(s).`);

@@ -15,7 +15,7 @@ npm start
 2. Sur un autre appareil, ouvre la même adresse puis saisis le code affiché, ou ouvre directement le lien ou le QR code.
 3. L’espace s’ouvre sur les deux appareils dès que la connexion est établie. Tous les appareils de l’espace voient le même écran.
 4. Depuis n’importe quel appareil, choisis un destinataire ou **Tous les appareils**, puis envoie des fichiers.
-5. Les fichiers reçus apparaissent sur les autres appareils. Sur ordinateur, ils sont téléchargés automatiquement. Sur iPhone, utilise le bouton **Dans Photos** / **Dans Fichiers** ou **Tout enregistrer** pour ouvrir le partage système.
+5. Les fichiers sont d’abord importés sur le serveur. Une fois l’import terminé, ils apparaissent sur les appareils destinataires et restent téléchargeables même si l’appareil envoyeur se déconnecte ou quitte l’espace. Sur ordinateur, ils sont téléchargés automatiquement. Sur iPhone, utilise le bouton **Dans Photos** / **Dans Fichiers** ou **Tout enregistrer** pour ouvrir le partage système.
 
 Le code, le lien et le QR code restent stables tant qu’au moins un appareil de l’espace garde l’application ouverte. Ils sont renouvelés quelque temps après la fermeture du dernier appareil, sans révoquer les appareils déjà connectés.
 
@@ -28,10 +28,10 @@ Le bouton **Quitter l’espace** supprime l’appareil de l’espace et revient 
 - Espaces isolés : les appareils et les fichiers d’un espace ne sont pas visibles dans un autre.
 - Appairage par code, lien ou QR code.
 - Envoi vers tous les appareils ou vers un appareil précis.
-- Transfert direct WebRTC (P2P) vers un appareil précis quand c’est possible : les octets ne passent pas par le serveur. Repli automatique sur le stockage serveur si la connexion directe échoue.
+- Import vers le stockage serveur en octets bruts, sans compression ni conversion, puis téléchargement par les destinataires.
+- Livraison indépendante de l’envoyeur une fois l’import terminé : le destinataire peut télécharger le fichier même si l’envoyeur s’est déconnecté ou a quitté l’espace.
+- Un import interrompu ne laisse aucun fichier partiel visible ni téléchargeable.
 - Mise à jour en direct via Server-Sent Events.
-- Fichiers reçus en P2P conservés dans le navigateur (IndexedDB) pour le téléchargement et le partage.
-- Envoi vers tous les appareils via le stockage serveur, puis téléchargement par les destinataires.
 - Téléchargement automatique sur ordinateur ; partage système sur iPhone.
 - Protection contre les chemins `../` et les noms de fichiers dangereux.
 
@@ -97,7 +97,7 @@ Aucun certificat n’est à installer. Si tu veux supprimer l’avertissement du
 npm test
 ```
 
-Les tests couvrent la création d’espace, l’appairage, l’isolation des espaces, les transferts dans les deux sens, les envois ciblés, la progression en direct, le téléchargement pendant l’envoi, la rotation du code et les chemins dangereux.
+Les tests couvrent la création d’espace, l’appairage, l’isolation des espaces, les transferts dans les deux sens, les envois ciblés, la progression en direct, la persistance après déconnexion de l’envoyeur, le rejet des imports interrompus, la rotation du code et les chemins dangereux.
 
 ## Structure
 
